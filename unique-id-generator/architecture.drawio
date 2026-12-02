@@ -217,4 +217,187 @@
       </root>
     </mxGraphModel>
   </diagram>
+
+  <!-- PAGE 3: Bit Layout — visual breakdown of the 64-bit ID -->
+  <diagram id="page3-bits" name="3. Bit Layout">
+    <mxGraphModel dx="1200" dy="800" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="1000" pageHeight="600" math="0" shadow="0">
+      <root>
+        <mxCell id="0" />
+        <mxCell id="1" parent="0" />
+
+        <mxCell id="t3" value="&lt;b style='font-size:18px'&gt;64-bit Snowflake ID — Bit Layout&lt;/b&gt;" style="text;html=1;align=center;" vertex="1" parent="1">
+          <mxGeometry x="280" y="20" width="400" height="30" as="geometry" />
+        </mxCell>
+
+        <!-- Bit position labels -->
+        <mxCell id="pos63" value="bit 63" style="text;html=1;align=center;fontSize=10;fontColor=#999999;" vertex="1" parent="1">
+          <mxGeometry x="60" y="70" width="50" height="20" as="geometry" />
+        </mxCell>
+        <mxCell id="pos0" value="bit 0" style="text;html=1;align=center;fontSize=10;fontColor=#999999;" vertex="1" parent="1">
+          <mxGeometry x="870" y="70" width="50" height="20" as="geometry" />
+        </mxCell>
+
+        <!-- Sign bit -->
+        <mxCell id="b_sign" value="&lt;b&gt;0&lt;/b&gt;" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#f5f5f5;strokeColor=#333333;fontSize=14;" vertex="1" parent="1">
+          <mxGeometry x="60" y="90" width="40" height="60" as="geometry" />
+        </mxCell>
+        <mxCell id="b_sign_l" value="&lt;b&gt;Sign&lt;/b&gt;&lt;br&gt;1 bit&lt;br&gt;Always 0" style="text;html=1;align=center;fontSize=11;" vertex="1" parent="1">
+          <mxGeometry x="40" y="160" width="80" height="50" as="geometry" />
+        </mxCell>
+
+        <!-- Timestamp -->
+        <mxCell id="b_ts" value="&lt;b style='font-size:14px'&gt;TIMESTAMP&lt;/b&gt;&lt;br&gt;milliseconds since custom epoch" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#e1d5e7;strokeColor=#9673a6;fontSize=11;" vertex="1" parent="1">
+          <mxGeometry x="100" y="90" width="370" height="60" as="geometry" />
+        </mxCell>
+        <mxCell id="b_ts_l" value="&lt;b&gt;41 bits&lt;/b&gt;&lt;br&gt;2^41 ms = 69.7 years&lt;br&gt;Epoch 2020 → expires ~2089" style="text;html=1;align=center;fontSize=11;" vertex="1" parent="1">
+          <mxGeometry x="175" y="160" width="200" height="50" as="geometry" />
+        </mxCell>
+
+        <!-- Datacenter -->
+        <mxCell id="b_dc" value="&lt;b style='font-size:14px'&gt;DC&lt;/b&gt;" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#d5e8d4;strokeColor=#82b366;fontSize=11;" vertex="1" parent="1">
+          <mxGeometry x="470" y="90" width="100" height="60" as="geometry" />
+        </mxCell>
+        <mxCell id="b_dc_l" value="&lt;b&gt;5 bits&lt;/b&gt;&lt;br&gt;2^5 = 32&lt;br&gt;datacenters" style="text;html=1;align=center;fontSize=11;" vertex="1" parent="1">
+          <mxGeometry x="470" y="160" width="100" height="50" as="geometry" />
+        </mxCell>
+
+        <!-- Machine -->
+        <mxCell id="b_mach" value="&lt;b style='font-size:14px'&gt;MACHINE&lt;/b&gt;" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#d5e8d4;strokeColor=#82b366;fontSize=11;" vertex="1" parent="1">
+          <mxGeometry x="570" y="90" width="100" height="60" as="geometry" />
+        </mxCell>
+        <mxCell id="b_mach_l" value="&lt;b&gt;5 bits&lt;/b&gt;&lt;br&gt;2^5 = 32&lt;br&gt;machines/DC" style="text;html=1;align=center;fontSize=11;" vertex="1" parent="1">
+          <mxGeometry x="570" y="160" width="100" height="50" as="geometry" />
+        </mxCell>
+
+        <!-- Sequence -->
+        <mxCell id="b_seq" value="&lt;b style='font-size:14px'&gt;SEQUENCE&lt;/b&gt;" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#f8cecc;strokeColor=#b85450;fontSize=11;" vertex="1" parent="1">
+          <mxGeometry x="670" y="90" width="250" height="60" as="geometry" />
+        </mxCell>
+        <mxCell id="b_seq_l" value="&lt;b&gt;12 bits&lt;/b&gt;&lt;br&gt;2^12 = 4096&lt;br&gt;IDs per ms per machine" style="text;html=1;align=center;fontSize=11;" vertex="1" parent="1">
+          <mxGeometry x="720" y="160" width="150" height="50" as="geometry" />
+        </mxCell>
+
+        <!-- Shift values -->
+        <mxCell id="shift_title" value="&lt;b&gt;Bit shifts (how we pack them):&lt;/b&gt;" style="text;html=1;align=left;fontSize=12;" vertex="1" parent="1">
+          <mxGeometry x="80" y="250" width="250" height="25" as="geometry" />
+        </mxCell>
+        <mxCell id="shift_seq" value="&lt;font face='monospace'&gt;sequence     &amp;lt;&amp;lt; 0   (rightmost, no shift)&lt;/font&gt;" style="text;html=1;align=left;fontSize=12;fillColor=#f8cecc;strokeColor=none;rounded=1;" vertex="1" parent="1">
+          <mxGeometry x="80" y="285" width="400" height="25" as="geometry" />
+        </mxCell>
+        <mxCell id="shift_mach" value="&lt;font face='monospace'&gt;machine_id   &amp;lt;&amp;lt; 12  (12 bits of sequence below)&lt;/font&gt;" style="text;html=1;align=left;fontSize=12;fillColor=#d5e8d4;strokeColor=none;rounded=1;" vertex="1" parent="1">
+          <mxGeometry x="80" y="315" width="420" height="25" as="geometry" />
+        </mxCell>
+        <mxCell id="shift_dc" value="&lt;font face='monospace'&gt;datacenter_id&amp;lt;&amp;lt; 17  (12 + 5 = 17 bits below)&lt;/font&gt;" style="text;html=1;align=left;fontSize=12;fillColor=#d5e8d4;strokeColor=none;rounded=1;" vertex="1" parent="1">
+          <mxGeometry x="80" y="345" width="420" height="25" as="geometry" />
+        </mxCell>
+        <mxCell id="shift_ts" value="&lt;font face='monospace'&gt;timestamp    &amp;lt;&amp;lt; 22  (12 + 5 + 5 = 22 bits below)&lt;/font&gt;" style="text;html=1;align=left;fontSize=12;fillColor=#e1d5e7;strokeColor=none;rounded=1;" vertex="1" parent="1">
+          <mxGeometry x="80" y="375" width="430" height="25" as="geometry" />
+        </mxCell>
+
+        <!-- Capacity -->
+        <mxCell id="cap_title" value="&lt;b&gt;Total capacity:&lt;/b&gt;" style="text;html=1;align=left;fontSize=12;" vertex="1" parent="1">
+          <mxGeometry x="80" y="430" width="120" height="25" as="geometry" />
+        </mxCell>
+        <mxCell id="cap_calc" value="32 datacenters  x  32 machines  x  4096 IDs/ms  =  &lt;b&gt;4,194,304 IDs per millisecond&lt;/b&gt;  =  &lt;b&gt;~4 billion IDs/second&lt;/b&gt;" style="text;html=1;align=left;fontSize=12;" vertex="1" parent="1">
+          <mxGeometry x="80" y="460" width="700" height="25" as="geometry" />
+        </mxCell>
+
+        <!-- Why timestamp in high bits -->
+        <mxCell id="why_title" value="&lt;b&gt;Why timestamp is in the HIGH bits:&lt;/b&gt;" style="text;html=1;align=left;fontSize=12;" vertex="1" parent="1">
+          <mxGeometry x="80" y="510" width="300" height="25" as="geometry" />
+        </mxCell>
+        <mxCell id="why_text" value="IDs created later have a larger timestamp in the top bits → larger overall number → &lt;b&gt;IDs are automatically sorted by time.&lt;/b&gt;&lt;br&gt;Database inserts always hit the right edge of the B-tree index → no random page splits → fast writes." style="text;html=1;align=left;fontSize=11;" vertex="1" parent="1">
+          <mxGeometry x="80" y="535" width="800" height="40" as="geometry" />
+        </mxCell>
+
+      </root>
+    </mxGraphModel>
+  </diagram>
+
+  <!-- PAGE 4: Failure Modes — what can go wrong -->
+  <diagram id="page4-failures" name="4. Failure Modes">
+    <mxGraphModel dx="1200" dy="800" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="1000" pageHeight="650" math="0" shadow="0">
+      <root>
+        <mxCell id="0" />
+        <mxCell id="1" parent="0" />
+
+        <mxCell id="t4" value="&lt;b style='font-size:18px'&gt;Failure Modes &amp; How Snowflake Handles Them&lt;/b&gt;" style="text;html=1;align=center;" vertex="1" parent="1">
+          <mxGeometry x="250" y="20" width="450" height="30" as="geometry" />
+        </mxCell>
+
+        <!-- Failure 1 -->
+        <mxCell id="f1_box" value="" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#f8cecc;strokeColor=#b85450;arcSize=6;" vertex="1" parent="1">
+          <mxGeometry x="60" y="80" width="400" height="120" as="geometry" />
+        </mxCell>
+        <mxCell id="f1_title" value="&lt;b&gt;Clock Goes Backward (NTP step)&lt;/b&gt;" style="text;html=1;align=left;fontSize=13;fillColor=none;" vertex="1" parent="1">
+          <mxGeometry x="80" y="85" width="350" height="25" as="geometry" />
+        </mxCell>
+        <mxCell id="f1_text" value="&lt;b&gt;Cause:&lt;/b&gt; NTP corrects clock, VM pause/resume&lt;br&gt;&lt;b&gt;Risk:&lt;/b&gt; Duplicate timestamps → possible duplicate IDs&lt;br&gt;&lt;b&gt;Detection:&lt;/b&gt; now &amp;lt; last_timestamp&lt;br&gt;&lt;b&gt;Response:&lt;/b&gt; Refuse to generate. Caller retries. Self-heals in ms." style="text;html=1;align=left;fontSize=11;fillColor=none;" vertex="1" parent="1">
+          <mxGeometry x="80" y="110" width="370" height="70" as="geometry" />
+        </mxCell>
+
+        <!-- Failure 2 -->
+        <mxCell id="f2_box" value="" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#fff2cc;strokeColor=#d6b656;arcSize=6;" vertex="1" parent="1">
+          <mxGeometry x="520" y="80" width="400" height="120" as="geometry" />
+        </mxCell>
+        <mxCell id="f2_title" value="&lt;b&gt;Sequence Overflow (&gt;4096 IDs/ms)&lt;/b&gt;" style="text;html=1;align=left;fontSize=13;fillColor=none;" vertex="1" parent="1">
+          <mxGeometry x="540" y="85" width="350" height="25" as="geometry" />
+        </mxCell>
+        <mxCell id="f2_text" value="&lt;b&gt;Cause:&lt;/b&gt; Extreme burst — 4097+ IDs in one millisecond&lt;br&gt;&lt;b&gt;Risk:&lt;/b&gt; Sequence wraps to 0 → duplicate&lt;br&gt;&lt;b&gt;Detection:&lt;/b&gt; (sequence + 1) &amp;amp; 4095 == 0&lt;br&gt;&lt;b&gt;Response:&lt;/b&gt; Spin-wait until next millisecond. Max delay: 1ms." style="text;html=1;align=left;fontSize=11;fillColor=none;" vertex="1" parent="1">
+          <mxGeometry x="540" y="110" width="370" height="70" as="geometry" />
+        </mxCell>
+
+        <!-- Failure 3 -->
+        <mxCell id="f3_box" value="" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#d5e8d4;strokeColor=#82b366;arcSize=6;" vertex="1" parent="1">
+          <mxGeometry x="60" y="250" width="400" height="120" as="geometry" />
+        </mxCell>
+        <mxCell id="f3_title" value="&lt;b&gt;Machine ID Conflict&lt;/b&gt;" style="text;html=1;align=left;fontSize=13;fillColor=none;" vertex="1" parent="1">
+          <mxGeometry x="80" y="255" width="350" height="25" as="geometry" />
+        </mxCell>
+        <mxCell id="f3_text" value="&lt;b&gt;Cause:&lt;/b&gt; Two servers claim the same machine_id&lt;br&gt;&lt;b&gt;Risk:&lt;/b&gt; Identical (dc, machine) bits → guaranteed collisions&lt;br&gt;&lt;b&gt;Prevention:&lt;/b&gt; ZooKeeper assigns IDs at startup — atomic&lt;br&gt;&lt;b&gt;Note:&lt;/b&gt; This is a deployment bug, not a runtime failure." style="text;html=1;align=left;fontSize=11;fillColor=none;" vertex="1" parent="1">
+          <mxGeometry x="80" y="280" width="370" height="70" as="geometry" />
+        </mxCell>
+
+        <!-- Failure 4 -->
+        <mxCell id="f4_box" value="" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#dae8fc;strokeColor=#6c8ebf;arcSize=6;" vertex="1" parent="1">
+          <mxGeometry x="520" y="250" width="400" height="120" as="geometry" />
+        </mxCell>
+        <mxCell id="f4_title" value="&lt;b&gt;Datacenter Goes Down&lt;/b&gt;" style="text;html=1;align=left;fontSize=13;fillColor=none;" vertex="1" parent="1">
+          <mxGeometry x="540" y="255" width="350" height="25" as="geometry" />
+        </mxCell>
+        <mxCell id="f4_text" value="&lt;b&gt;Cause:&lt;/b&gt; Power outage, network partition&lt;br&gt;&lt;b&gt;Risk:&lt;/b&gt; None for other datacenters&lt;br&gt;&lt;b&gt;Why:&lt;/b&gt; Zero dependency between DCs&lt;br&gt;&lt;b&gt;Response:&lt;/b&gt; Traffic routes to surviving DCs. No ID gaps." style="text;html=1;align=left;fontSize=11;fillColor=none;" vertex="1" parent="1">
+          <mxGeometry x="540" y="280" width="370" height="70" as="geometry" />
+        </mxCell>
+
+        <!-- Failure 5 -->
+        <mxCell id="f5_box" value="" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#e1d5e7;strokeColor=#9673a6;arcSize=6;" vertex="1" parent="1">
+          <mxGeometry x="60" y="420" width="400" height="120" as="geometry" />
+        </mxCell>
+        <mxCell id="f5_title" value="&lt;b&gt;Epoch Exhaustion (41-bit limit)&lt;/b&gt;" style="text;html=1;align=left;fontSize=13;fillColor=none;" vertex="1" parent="1">
+          <mxGeometry x="80" y="425" width="350" height="25" as="geometry" />
+        </mxCell>
+        <mxCell id="f5_text" value="&lt;b&gt;Cause:&lt;/b&gt; 69.7 years after custom epoch&lt;br&gt;&lt;b&gt;Risk:&lt;/b&gt; Timestamp overflows → IDs wrap → collisions&lt;br&gt;&lt;b&gt;Timeline:&lt;/b&gt; Epoch 2020 → hits limit ~2089&lt;br&gt;&lt;b&gt;Response:&lt;/b&gt; Migrate to new epoch or wider timestamp." style="text;html=1;align=left;fontSize=11;fillColor=none;" vertex="1" parent="1">
+          <mxGeometry x="80" y="450" width="370" height="70" as="geometry" />
+        </mxCell>
+
+        <!-- Server Restart -->
+        <mxCell id="f6_box" value="" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#f5f5f5;strokeColor=#999999;arcSize=6;" vertex="1" parent="1">
+          <mxGeometry x="520" y="420" width="400" height="120" as="geometry" />
+        </mxCell>
+        <mxCell id="f6_title" value="&lt;b&gt;Server Restart (sequence lost)&lt;/b&gt;" style="text;html=1;align=left;fontSize=13;fillColor=none;" vertex="1" parent="1">
+          <mxGeometry x="540" y="425" width="350" height="25" as="geometry" />
+        </mxCell>
+        <mxCell id="f6_text" value="&lt;b&gt;Cause:&lt;/b&gt; Process crash, deployment, reboot&lt;br&gt;&lt;b&gt;Risk:&lt;/b&gt; None — sequence resets to 0 but timestamp is now&lt;br&gt;later than any pre-restart ID. New timestamp = no collision.&lt;br&gt;&lt;b&gt;Response:&lt;/b&gt; Nothing needed. Automatic." style="text;html=1;align=left;fontSize=11;fillColor=none;" vertex="1" parent="1">
+          <mxGeometry x="540" y="450" width="370" height="70" as="geometry" />
+        </mxCell>
+
+        <!-- Severity legend -->
+        <mxCell id="sev" value="&lt;b&gt;Severity:&lt;/b&gt; &lt;font color='#b85450'&gt;Red = most dangerous&lt;/font&gt; → &lt;font color='#d6b656'&gt;Yellow = handled automatically&lt;/font&gt; → &lt;font color='#82b366'&gt;Green = prevented by design&lt;/font&gt; → &lt;font color='#999999'&gt;Grey = non-issue&lt;/font&gt;" style="text;html=1;align=center;fontSize=11;" vertex="1" parent="1">
+          <mxGeometry x="150" y="570" width="650" height="25" as="geometry" />
+        </mxCell>
+
+      </root>
+    </mxGraphModel>
+  </diagram>
+
 </mxfile>
