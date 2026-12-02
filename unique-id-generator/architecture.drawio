@@ -1,0 +1,220 @@
+<mxfile host="app.diagrams.net" modified="2026-11-27" type="device">
+
+  <!-- PAGE 1: System Overview — the big picture, clean and simple -->
+  <diagram id="page1-overview" name="1. System Overview">
+    <mxGraphModel dx="1200" dy="800" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="1200" pageHeight="700" math="0" shadow="0">
+      <root>
+        <mxCell id="0" />
+        <mxCell id="1" parent="0" />
+
+        <mxCell id="title1" value="&lt;b style='font-size:18px'&gt;Snowflake ID Generator — System Overview&lt;/b&gt;" style="text;html=1;align=center;verticalAlign=middle;" vertex="1" parent="1">
+          <mxGeometry x="350" y="20" width="400" height="30" as="geometry" />
+        </mxCell>
+
+        <!-- Mumbai DC -->
+        <mxCell id="dc1_box" value="" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#dae8fc;strokeColor=#6c8ebf;dashed=1;arcSize=6;" vertex="1" parent="1">
+          <mxGeometry x="60" y="80" width="440" height="260" as="geometry" />
+        </mxCell>
+        <mxCell id="dc1_label" value="&lt;b&gt;Mumbai Datacenter&lt;/b&gt;  (dc_id = 1)" style="text;html=1;align=center;fontSize=13;fillColor=none;" vertex="1" parent="1">
+          <mxGeometry x="160" y="90" width="240" height="25" as="geometry" />
+        </mxCell>
+
+        <mxCell id="s7" value="&lt;b&gt;Server #7&lt;/b&gt;&lt;br&gt;&lt;br&gt;Snowflake Generator&lt;br&gt;(local, in-memory)" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#fff2cc;strokeColor=#d6b656;fontSize=12;" vertex="1" parent="1">
+          <mxGeometry x="100" y="140" width="160" height="80" as="geometry" />
+        </mxCell>
+        <mxCell id="s12" value="&lt;b&gt;Server #12&lt;/b&gt;&lt;br&gt;&lt;br&gt;Snowflake Generator&lt;br&gt;(local, in-memory)" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#fff2cc;strokeColor=#d6b656;fontSize=12;" vertex="1" parent="1">
+          <mxGeometry x="300" y="140" width="160" height="80" as="geometry" />
+        </mxCell>
+
+        <mxCell id="s7_note" value="4096 IDs/ms&lt;br&gt;0 network calls" style="text;html=1;align=center;fontSize=10;fontColor=#666666;" vertex="1" parent="1">
+          <mxGeometry x="115" y="225" width="130" height="30" as="geometry" />
+        </mxCell>
+        <mxCell id="s12_note" value="4096 IDs/ms&lt;br&gt;0 network calls" style="text;html=1;align=center;fontSize=10;fontColor=#666666;" vertex="1" parent="1">
+          <mxGeometry x="315" y="225" width="130" height="30" as="geometry" />
+        </mxCell>
+
+        <!-- No link callout -->
+        <mxCell id="nolink" value="&lt;font color='#CC0000'&gt;&lt;b&gt;NO LINK&lt;/b&gt;&lt;/font&gt;" style="text;html=1;align=center;fontSize=11;" vertex="1" parent="1">
+          <mxGeometry x="255" y="275" width="60" height="20" as="geometry" />
+        </mxCell>
+        <mxCell id="nolink_x1" style="endArrow=none;strokeColor=#CC0000;strokeWidth=2;" edge="1" parent="1">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="265" y="275" as="sourcePoint" />
+            <mxPoint x="285" y="257" as="targetPoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="nolink_x2" style="endArrow=none;strokeColor=#CC0000;strokeWidth=2;" edge="1" parent="1">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="285" y="275" as="sourcePoint" />
+            <mxPoint x="265" y="257" as="targetPoint" />
+          </mxGeometry>
+        </mxCell>
+
+        <!-- Delhi DC -->
+        <mxCell id="dc2_box" value="" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#dae8fc;strokeColor=#6c8ebf;dashed=1;arcSize=6;" vertex="1" parent="1">
+          <mxGeometry x="560" y="80" width="260" height="260" as="geometry" />
+        </mxCell>
+        <mxCell id="dc2_label" value="&lt;b&gt;Delhi Datacenter&lt;/b&gt;  (dc_id = 2)" style="text;html=1;align=center;fontSize=13;fillColor=none;" vertex="1" parent="1">
+          <mxGeometry x="600" y="90" width="210" height="25" as="geometry" />
+        </mxCell>
+        <mxCell id="s3" value="&lt;b&gt;Server #3&lt;/b&gt;&lt;br&gt;&lt;br&gt;Snowflake Generator&lt;br&gt;(local, in-memory)" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#fff2cc;strokeColor=#d6b656;fontSize=12;" vertex="1" parent="1">
+          <mxGeometry x="610" y="140" width="160" height="80" as="geometry" />
+        </mxCell>
+        <mxCell id="s3_note" value="4096 IDs/ms&lt;br&gt;0 network calls" style="text;html=1;align=center;fontSize=10;fontColor=#666666;" vertex="1" parent="1">
+          <mxGeometry x="625" y="225" width="130" height="30" as="geometry" />
+        </mxCell>
+
+        <!-- Database -->
+        <mxCell id="db" value="&lt;b style='font-size:13px'&gt;Database (Postgres)&lt;/b&gt;&lt;br&gt;&lt;br&gt;orders (id BIGINT PK, ...)&lt;br&gt;Sorted IDs → fast B-tree inserts" style="shape=cylinder3;whiteSpace=wrap;html=1;boundedLbl=1;size=15;fillColor=#fff2cc;strokeColor=#d6b656;fontSize=11;" vertex="1" parent="1">
+          <mxGeometry x="310" y="420" width="220" height="100" as="geometry" />
+        </mxCell>
+
+        <!-- Arrows to DB -->
+        <mxCell id="s7_db" style="endArrow=block;endFill=1;strokeColor=#d6b656;strokeWidth=2;curved=1;" edge="1" parent="1" source="s7" target="db">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="s12_db" style="endArrow=block;endFill=1;strokeColor=#d6b656;strokeWidth=2;" edge="1" parent="1" source="s12" target="db">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="s3_db" style="endArrow=block;endFill=1;strokeColor=#d6b656;strokeWidth=2;curved=1;" edge="1" parent="1" source="s3" target="db">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+
+        <!-- ZooKeeper -->
+        <mxCell id="zk" value="&lt;b&gt;ZooKeeper&lt;/b&gt;&lt;br&gt;&lt;br&gt;Assigns machine_id&lt;br&gt;at startup only" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#f5f5f5;strokeColor=#999999;fontSize=11;" vertex="1" parent="1">
+          <mxGeometry x="900" y="140" width="160" height="80" as="geometry" />
+        </mxCell>
+
+        <mxCell id="zk_s7" value="startup only" style="endArrow=block;endFill=1;dashed=1;strokeColor=#999999;fontSize=9;" edge="1" parent="1" source="zk" target="s7">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="zk_s12" value="" style="endArrow=block;endFill=1;dashed=1;strokeColor=#999999;" edge="1" parent="1" source="zk" target="s12">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="zk_s3" value="" style="endArrow=block;endFill=1;dashed=1;strokeColor=#999999;" edge="1" parent="1" source="zk" target="s3">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+
+        <!-- NTP -->
+        <mxCell id="ntp" value="&lt;b&gt;NTP&lt;/b&gt;&lt;br&gt;&lt;br&gt;Background clock sync&lt;br&gt;every few minutes" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#e1d5e7;strokeColor=#9673a6;fontSize=11;" vertex="1" parent="1">
+          <mxGeometry x="900" y="280" width="160" height="80" as="geometry" />
+        </mxCell>
+
+        <mxCell id="ntp_s7" value="background" style="endArrow=block;endFill=1;dashed=1;strokeColor=#9673a6;fontSize=9;" edge="1" parent="1" source="ntp" target="s7">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="ntp_s12" value="" style="endArrow=block;endFill=1;dashed=1;strokeColor=#9673a6;" edge="1" parent="1" source="ntp" target="s12">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="ntp_s3" value="" style="endArrow=block;endFill=1;dashed=1;strokeColor=#9673a6;" edge="1" parent="1" source="ntp" target="s3">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+
+        <!-- Legend -->
+        <mxCell id="leg1" style="endArrow=block;endFill=1;strokeColor=#d6b656;strokeWidth=2;" edge="1" parent="1">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="70" y="580" as="sourcePoint" />
+            <mxPoint x="120" y="580" as="targetPoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="leg1t" value="Real-time: ID → Database (per request)" style="text;html=1;fontSize=11;align=left;" vertex="1" parent="1">
+          <mxGeometry x="130" y="570" width="280" height="20" as="geometry" />
+        </mxCell>
+
+        <mxCell id="leg2" style="endArrow=block;endFill=1;dashed=1;strokeColor=#999999;" edge="1" parent="1">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="70" y="610" as="sourcePoint" />
+            <mxPoint x="120" y="610" as="targetPoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="leg2t" value="One-time: ZooKeeper → machine_id at startup" style="text;html=1;fontSize=11;align=left;" vertex="1" parent="1">
+          <mxGeometry x="130" y="600" width="300" height="20" as="geometry" />
+        </mxCell>
+
+        <mxCell id="leg3" style="endArrow=block;endFill=1;dashed=1;strokeColor=#9673a6;" edge="1" parent="1">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="70" y="640" as="sourcePoint" />
+            <mxPoint x="120" y="640" as="targetPoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="leg3t" value="Background: NTP clock sync (every few min)" style="text;html=1;fontSize=11;align=left;" vertex="1" parent="1">
+          <mxGeometry x="130" y="630" width="300" height="20" as="geometry" />
+        </mxCell>
+
+        <mxCell id="keypoint" value="&lt;b&gt;Key insight:&lt;/b&gt; Only the solid arrows happen per request. Everything else is setup or background." style="text;html=1;fontSize=12;fontColor=#333333;align=left;" vertex="1" parent="1">
+          <mxGeometry x="550" y="600" width="500" height="25" as="geometry" />
+        </mxCell>
+
+      </root>
+    </mxGraphModel>
+  </diagram>
+
+  <!-- PAGE 2: Inside One Server — what happens per generate() call -->
+  <diagram id="page2-inside" name="2. Inside One Server">
+    <mxGraphModel dx="1200" dy="800" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="1000" pageHeight="700" math="0" shadow="0">
+      <root>
+        <mxCell id="0" />
+        <mxCell id="1" parent="0" />
+
+        <mxCell id="t2" value="&lt;b style='font-size:18px'&gt;Inside Server #7 — What happens per generate() call&lt;/b&gt;" style="text;html=1;align=center;" vertex="1" parent="1">
+          <mxGeometry x="200" y="20" width="500" height="30" as="geometry" />
+        </mxCell>
+
+        <!-- Step 1: Read clock -->
+        <mxCell id="step1" value="&lt;b&gt;1. Read OS Clock&lt;/b&gt;&lt;br&gt;&lt;br&gt;now = time.time() * 1000&lt;br&gt;Subtract custom epoch&lt;br&gt;&lt;br&gt;&lt;i&gt;Cost: ~0.0001 ms&lt;br&gt;(no network)&lt;/i&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#e1d5e7;strokeColor=#9673a6;fontSize=12;align=center;" vertex="1" parent="1">
+          <mxGeometry x="80" y="80" width="200" height="130" as="geometry" />
+        </mxCell>
+
+        <!-- Step 2: Check clock direction -->
+        <mxCell id="step2" value="&lt;b&gt;2. Clock Check&lt;/b&gt;&lt;br&gt;&lt;br&gt;now &amp;lt; last_timestamp?&lt;br&gt;&lt;br&gt;&lt;font color='#CC0000'&gt;&lt;b&gt;YES → REFUSE&lt;/b&gt;&lt;br&gt;(clock went backward)&lt;/font&gt;&lt;br&gt;&lt;br&gt;&lt;font color='#009900'&gt;&lt;b&gt;NO → continue&lt;/b&gt;&lt;/font&gt;" style="rhombus;whiteSpace=wrap;html=1;fillColor=#fff2cc;strokeColor=#d6b656;fontSize=11;align=center;" vertex="1" parent="1">
+          <mxGeometry x="80" y="260" width="200" height="180" as="geometry" />
+        </mxCell>
+
+        <!-- Step 3: Sequence logic -->
+        <mxCell id="step3" value="&lt;b&gt;3. Update Sequence&lt;/b&gt;&lt;br&gt;&lt;br&gt;Same ms as last call?&lt;br&gt;&amp;nbsp; → sequence += 1&lt;br&gt;&amp;nbsp; → if &gt; 4095: wait next ms&lt;br&gt;&lt;br&gt;New millisecond?&lt;br&gt;&amp;nbsp; → sequence = 0" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#f8cecc;strokeColor=#b85450;fontSize=12;align=left;spacingLeft=10;" vertex="1" parent="1">
+          <mxGeometry x="380" y="80" width="220" height="150" as="geometry" />
+        </mxCell>
+
+        <!-- Step 4: Compose -->
+        <mxCell id="step4" value="&lt;b&gt;4. Compose 64-bit ID&lt;/b&gt;&lt;br&gt;&lt;br&gt;&lt;font face='monospace'&gt;(ts &amp;lt;&amp;lt; 22)&lt;br&gt;| (dc &amp;lt;&amp;lt; 17)&lt;br&gt;| (mach &amp;lt;&amp;lt; 12)&lt;br&gt;| sequence&lt;/font&gt;&lt;br&gt;&lt;br&gt;&lt;i&gt;Pure math. ~nanoseconds.&lt;/i&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#d5e8d4;strokeColor=#82b366;fontSize=12;align=center;" vertex="1" parent="1">
+          <mxGeometry x="380" y="280" width="220" height="160" as="geometry" />
+        </mxCell>
+
+        <!-- Step 5: Return -->
+        <mxCell id="step5" value="&lt;b&gt;5. Return ID&lt;/b&gt;&lt;br&gt;&lt;br&gt;914043222605590528&lt;br&gt;&lt;br&gt;&lt;i&gt;Total time: &amp;lt; 0.001 ms&lt;/i&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#fff2cc;strokeColor=#d6b656;fontSize=12;align=center;" vertex="1" parent="1">
+          <mxGeometry x="700" y="160" width="200" height="110" as="geometry" />
+        </mxCell>
+
+        <!-- Arrows -->
+        <mxCell id="a12" style="endArrow=block;endFill=1;strokeWidth=2;" edge="1" parent="1" source="step1" target="step2">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="a23" value="OK" style="endArrow=block;endFill=1;strokeWidth=2;exitX=1;exitY=0.25;exitDx=0;exitDy=0;" edge="1" parent="1" source="step2" target="step3">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="a34" style="endArrow=block;endFill=1;strokeWidth=2;" edge="1" parent="1" source="step3" target="step4">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="a45" style="endArrow=block;endFill=1;strokeWidth=2;" edge="1" parent="1" source="step4" target="step5">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+
+        <!-- Data sources -->
+        <mxCell id="ds_clock" value="&lt;b&gt;Hardware Clock&lt;/b&gt;&lt;br&gt;(OS kernel)" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#e1d5e7;strokeColor=#9673a6;fontSize=10;dashed=1;" vertex="1" parent="1">
+          <mxGeometry x="80" y="510" width="130" height="45" as="geometry" />
+        </mxCell>
+        <mxCell id="ds_config" value="&lt;b&gt;Config File&lt;/b&gt;&lt;br&gt;dc=1, machine=7" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#d5e8d4;strokeColor=#82b366;fontSize=10;dashed=1;" vertex="1" parent="1">
+          <mxGeometry x="260" y="510" width="130" height="45" as="geometry" />
+        </mxCell>
+        <mxCell id="ds_ram" value="&lt;b&gt;RAM&lt;/b&gt;&lt;br&gt;seq + last_ts" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#f8cecc;strokeColor=#b85450;fontSize=10;dashed=1;" vertex="1" parent="1">
+          <mxGeometry x="440" y="510" width="130" height="45" as="geometry" />
+        </mxCell>
+
+        <mxCell id="ds_note" value="&lt;b&gt;All three are LOCAL.&lt;/b&gt; No network, no disk write, no external call per ID." style="text;html=1;align=center;fontSize=12;fontColor=#333333;" vertex="1" parent="1">
+          <mxGeometry x="160" y="580" width="500" height="25" as="geometry" />
+        </mxCell>
+
+      </root>
+    </mxGraphModel>
+  </diagram>
+</mxfile>
