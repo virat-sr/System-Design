@@ -199,3 +199,226 @@ Server #12, Mumbai, 10:30:00.500, 1st ID:
 **No two rows above have the same combination. That's the guarantee.**
 
 ---
+
+## 💬 Q&A Round 1 (your follow-up questions)
+
+### Q: "What clock do we use? A library? A global clock?"
+
+**Answer**: Your machine's own local system clock. No global clock, no library, no network call.
+
+Every OS has a hardware clock. Languages expose it:
+- Python: `int(time.time() * 1000)`
+- Java: `System.currentTimeMillis()`
+- JS: `Date.now()`
+- Go: `time.Now().UnixMilli()`
+
+One function call → returns milliseconds. That's your timestamp.
+
+**Clock sync**: NTP (Network Time Protocol) runs in the background on every server.
+Every few minutes it checks a time server and gently adjusts. You don't code this —
+the OS handles it. Snowflake doesn't need perfect sync, just "close enough" (±few ms
+is fine because machine_id already prevents collisions).
+
+### Q: "Does the sequence counter go randomly or do we maintain it?"
+
+**Answer**: We maintain it. It's just a variable in memory.
+
+Two variables power the whole thing:
+```python
+self.sequence = 0           # counter, starts at 0
+self.last_timestamp = -1    # remembers the last ms we generated for
+```
+
+Logic per ID generation:
+- Same millisecond as last call? → `sequence += 1`
+- New millisecond? → `sequence = 0`, update `last_timestamp`
+
+Not random. Not from a database. Not from a file. Just an integer in RAM that
+increments and resets.
+
+**On server restart**: sequence resets to 0, but timestamp is now later than any
+pre-restart ID. No collision possible. Sequence only matters within a single millisecond.
+
+### Key insight from these questions
+
+The entire Snowflake generator is **self-contained on one machine**:
+- Clock → read from OS (no network)
+- Sequence → variable in memory (no database)
+- Machine ID → assigned once at startup (from config/ZooKeeper)
+- Datacenter ID → assigned once at deployment
+
+**Zero external calls per ID generation.** That's why it's sub-millisecond.
+
+---
+
+## 💬 Q&A Round 2 (implementation questions from code review)
+
+### Q: "Why `threading.Lock()`? The NFR says no central coordinator / no lock."
+
+**Short answer**: They solve different problems. No contradiction.
+
+**"No central coordinator"** = no EXTERNAL server you call over the NETWORK to get an ID.
+This is about Server A not needing to talk to Server B to generate IDs independently.
+
+**`threading.Lock()`** = prevents two THREADS inside the SAME process from touching
+the sequence counter at the exact same instant. This is LOCAL, inside one machine.
+
+| | No central coordinator (NFR) | threading.Lock() (code) |
+|--|------|------|
+| Scope | Across machines (Mumbai <-> Delhi) | Inside ONE machine, ONE process |
+| Cost | Network call = 5-50ms | Lock = ~0.0001ms (100 nanoseconds) |
+| If it's down? | ID generation stops everywhere | Impossible — it's a RAM variable |
+
+**Analogy — apartment building:**
+- Central coordinator = one shared bathroom on ground floor. Everyone in the building
+  queues. Plumbing breaks → nobody can go. That's the problem we avoid.
+- `threading.Lock()` = lock on YOUR bathroom door inside YOUR flat. Two people in your
+  flat don't walk in at the same time. Neighbour's flat has its own. No dependency.
+
+```
+Server #7 (Mumbai)                Server #12 (Mumbai)
++------------------+              +------------------+
+| Thread A --+     |              | Thread X --+     |
+| Thread B --+lock |  NO LINK     | Thread Y --+lock |
+| Thread C --+     |<------------>| Thread Z --+     |
+| (local only)     |              | (local only)     |
++------------------+              +------------------+
+```
+
+Server 7's lock has ZERO awareness of Server 12. The "no coordinator" NFR is satisfied.
+
+**Could we avoid the lock entirely?** Yes — atomic operations (`atomic.AddInt64` in Go)
+or one-thread-per-generator design. But in Python, `threading.Lock()` is the simplest
+correct approach. Cost is ~100ns, negligible.
+
+---
+
+### Q: "Why do we use `<<` (left shift) operators?"
+
+**Short answer**: `<<` packs multiple small numbers into one big 64-bit number by putting
+each one in its own "slot" of bits.
+
+**Analogy — hotel room numbers:**
+
+```
+Floor 3, Wing 07, Room 042 → packed as 307042
+
+room_number = floor * 100000 + wing * 1000 + room
+            = 3 * 100000 + 7 * 1000 + 42
+            = 307042
+```
+
+`<<` does the same thing in binary. Shifting left by N bits = multiplying by 2^N:
+
+```
+<< 1   = multiply by 2
+<< 4   = multiply by 16
+<< 12  = multiply by 4096
+<< 22  = multiply by 4194304
+```
+
+**Traced with real values:**
+
+```
+timestamp    = 5       (binary: 101)
+datacenter   = 1       (binary: 1)
+machine      = 7       (binary: 111)
+sequence     = 3       (binary: 11)
+
+timestamp << 22  = 101_00000_00000_00000_000000000000
+                        |dc |  |mach|  |sequence   |
+                       (empty)(empty) (empty)
+
+datacenter << 17 = 000_00001_00000_00000_000000000000
+
+machine << 12    = 000_00000_00111_00000_000000000000
+
+sequence         = 000_00000_00000_00000_000000000011
+```
+
+OR (`|`) them together — like stacking transparent sheets:
+
+```
+  101_00000_00000_00000_000000000000   (timestamp at top)
+| 000_00001_00000_00000_000000000000   (datacenter in its slot)
+| 000_00000_00111_00000_000000000000   (machine in its slot)
+| 000_00000_00000_00000_000000000011   (sequence at bottom)
+-----------------------------------------
+= 101_00001_00111_00000_000000000011   <-- one 64-bit number!
+```
+
+Each part sits in its own slot. No overlap. `<<` places it, `|` merges them.
+
+**To read back (decompose)**: shift RIGHT (`>>`) and mask off the bits:
+
+```python
+# Extract machine from combined ID:
+machine = (id >> 12) & 0b11111    # shift right 12, keep 5 bits -> 00111 -> 7
+```
+
+**Key insight**: `<<` and `|` to compose, `>>` and `&` to decompose. That's how one
+64-bit number carries 4 separate pieces of information with zero wasted space.
+
+---
+
+### Terms introduced this round
+
+| Term | Plain English |
+|------|--------------|
+| **threading.Lock()** | A local in-process lock. Only prevents threads in the same program from colliding. Not a network/distributed lock. |
+| **`<<` (left shift)** | Move bits left by N positions = multiply by 2^N. Used to place a value in its "slot" within a larger number. |
+| **`\|` (bitwise OR)** | Merge two numbers by combining their bits. Like stacking transparent sheets — 1 in either = 1 in result. |
+| **`>>` (right shift)** | Move bits right by N positions = divide by 2^N. Used to extract a value from its slot. |
+| **`&` (bitwise AND)** | Mask off bits you don't want. `& 0b11111` keeps only the last 5 bits. |
+| **atomic operation** | A CPU-level instruction that completes in one step — no other thread can interrupt it mid-way. Alternative to locks in some languages. |
+
+---
+
+### Q: "How did you choose 22, 17, and 12 for the left shifts?"
+
+**Answer**: They're not magic numbers. Each shift = total bit width of everything to
+the RIGHT of that field. Just addition.
+
+Picture the 64-bit layout as boxes on a shelf, stacked right to left:
+
+```
+Bit position:  63      22  21  17  16  12  11       0
+               +--+-----+----+----+----------+
+               |S | TS  | DC |MACH| SEQUENCE |
+               |1 | 41  | 5  | 5  | 12       |
+               +--+-----+----+----+----------+
+                                   <-- 12 -->
+```
+
+Count from the right edge:
+
+```
+Sequence:    sits at bit 0.   Nothing below it.         Shift = 0
+Machine:     sits above seq.  12 bits below.            Shift = 12
+Datacenter:  sits above mach. 12 + 5 = 17 bits below.  Shift = 17
+Timestamp:   sits above dc.   12 + 5 + 5 = 22 below.   Shift = 22
+```
+
+In code:
+
+```python
+SEQUENCE_BITS   = 12
+MACHINE_BITS    = 5
+DATACENTER_BITS = 5
+
+MACHINE_SHIFT    = 12                  # just sequence below
+DATACENTER_SHIFT = 12 + 5       = 17  # sequence + machine below
+TIMESTAMP_SHIFT  = 12 + 5 + 5  = 22   # sequence + machine + datacenter below
+```
+
+**If you redesigned the layout** (say 10 bits for datacenter, 3 for sequence),
+the shifts change accordingly:
+
+```python
+# Hypothetical: [41 timestamp][10 datacenter][5 machine][3 sequence]
+MACHINE_SHIFT    = 3                   # sequence(3) below
+DATACENTER_SHIFT = 3 + 5       = 8    # sequence(3) + machine(5) below
+TIMESTAMP_SHIFT  = 3 + 5 + 10 = 18   # sequence(3) + machine(5) + dc(10) below
+```
+
+**Rule: shift value = "how many bits sit to my right."** That's all.
