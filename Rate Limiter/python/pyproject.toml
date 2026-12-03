@@ -1,0 +1,16 @@
+[project]
+name = "ratelimiter"
+version = "0.1.0"
+requires-python = ">=3.11"
+# No runtime dependencies on purpose: the core library is pure stdlib.
+# Redis/FastAPI arrive in later steps, only where they're needed.
+dependencies = []
+
+# Dev-only tools. `uv sync` installs the "dev" group automatically.
+[dependency-groups]
+dev = ["pytest>=8"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+# Put python/ on sys.path so tests can `import ratelimiter` without installing it.
+pythonpath = ["."]
