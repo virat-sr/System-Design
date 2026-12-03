@@ -1,0 +1,13 @@
+services:
+  redis:
+    image: redis:7-alpine
+    container_name: url-shortener-redis
+    ports:
+      - "6379:6379"
+    command: >
+      redis-server
+        --maxmemory 50mb
+        --maxmemory-policy allkeys-lru
+        --save ""
+    # maxmemory-policy allkeys-lru: when memory is full, evict least-recently-used keys
+    # save "": disable disk persistence (we're a cache, not a database — DB is the source of truth)
