@@ -234,3 +234,151 @@ class URLShortenerSystem:
         for conn in self.dbs.values():
             conn.close()
         shutil.rmtree(self.db_dir, ignore_errors=True)
+
+
+# ==================== DEMO ====================
+if __name__ == "__main__":
+
+    random.seed(42)
+    NUM_URLS = 500
+    NUM_REQUESTS = 50_000  # Simulated redirects
+    WRITE_RATIO = 0.01     # 1% writes, 99% reads
+
+    print("=" * 65)
+    print("  FULL STACK URL SHORTENER — ALL LAYERS")
+    print("=" * 65)
+
+    print("""
+  Architecture:
+    Client → CDN Edge (4 POPs) → Write-Through Cache → Sharded DB (4 shards)
+
+  Workload:
+    {num_urls} URLs, {num_req:,} requests, {wr:.0%} writes / {rd:.0%} reads
+    Traffic: Zipfian (hot URLs get most traffic)
+""".format(num_urls=NUM_URLS, num_req=NUM_REQUESTS,
+           wr=WRITE_RATIO, rd=1-WRITE_RATIO))
+
+    system = URLShortenerSystem(num_shards=4, num_edges=4)
+
+    # --- Seed URLs ---
+    codes = []
+    for i in range(NUM_URLS):
+        code = system.create(f"https://example.com/article/{i}")
+        codes.append(code)
+
+    # --- Zipfian traffic ---
+    # Quick Zipfian: weight by 1/rank
+    weights = [1.0 / (i + 1) ** 1.1 for i in range(NUM_URLS)]
+    total_w = sum(weights)
+    cum = []
+    c = 0.0
+    for w in weights:
+        c += w / total_w
+        cum.append(c)
+
+    print("--- Running load test... ---\n")
+    start = time.perf_counter()
+
+    num_writes = 0
+    num_reads = 0
+    for _ in range(NUM_REQUESTS):
+        if random.random() < WRITE_RATIO:
+            # Write: create a new URL
+            code = system.create(f"https://example.com/new/{random.randint(0, 999999)}")
+            codes.append(code)
+            num_writes += 1
+        else:
+            # Read: resolve a random URL (Zipfian-weighted)
+            r = random.random()
+            lo, hi = 0, len(cum) - 1
+            while lo < hi:
+                mid = (lo + hi) // 2
+                if cum[mid] < r:
+                    lo = mid + 1
+                else:
+                    hi = mid
+            system.resolve(codes[lo])
+            num_reads += 1
+
+    elapsed = time.perf_counter() - start
+    s = system.stats()
+
+    # --- Results ---
+    total_resolve = s["cdn_hits"] + s["cdn_misses"]
+    cdn_pct = s["cdn_hits"] / total_resolve * 100 if total_resolve else 0
+    cache_of_remainder = s["cache_hits"] / s["cdn_misses"] * 100 if s["cdn_misses"] else 0
+    db_pct = s["db_reads"] / total_resolve * 100 if total_resolve else 0
+
+    print(f"  Completed {NUM_REQUESTS:,} requests in {elapsed:.2f}s "
+          f"({NUM_REQUESTS/elapsed:,.0f} req/s)\n")
+
+    print(f"  {'Layer':<25} {'Handled':>10} {'% of Total':>12}")
+    print(f"  {'─' * 48}")
+    print(f"  {'CDN Edge (hit)':<25} {s['cdn_hits']:>10,} {cdn_pct:>11.1f}%")
+    print(f"  {'Write-Through Cache':<25} {s['cache_hits']:>10,} "
+          f"{s['cache_hits']/total_resolve*100 if total_resolve else 0:>11.1f}%")
+    print(f"  {'Sharded DB':<25} {s['db_reads']:>10,} {db_pct:>11.1f}%")
+    print(f"  {'─' * 48}")
+    print(f"  {'Total resolves':<25} {total_resolve:>10,}")
+    print(f"  {'Writes':<25} {num_writes:>10,}")
+
+    # --- Back of envelope ---
+    print(f"""
+  ┌───────────────────────────────────────────────┐
+  │  BACK-OF-ENVELOPE: What if this were 12K RPS? │
+  ├───────────────────────────────────────────────┤
+  │  CDN absorbs {cdn_pct:.0f}%:    ~{12000 * cdn_pct / 100:,.0f} req/s at edge       │
+  │  Cache absorbs {s['cache_hits']/total_resolve*100 if total_resolve else 0:.1f}%: ~{12000 * (s['cache_hits']/total_resolve) if total_resolve else 0:,.0f} req/s in memory      │
+  │  DB sees {db_pct:.1f}%:     ~{12000 * db_pct / 100:,.0f} req/s actual queries    │
+  │                                               │
+  │  → Single Postgres replica handles it easily. │
+  └───────────────────────────────────────────────┘
+""")
+
+    # --- Per-edge breakdown ---
+    print("  Per-edge stats:")
+    for edge in system.edges:
+        total = edge.hits + edge.misses
+        print(f"    {edge.name:>12}: {total:>6} reqs | hit rate: {edge.hit_rate():.1%}")
+
+    # --- Interview questions ---
+    print(f"""
+{'=' * 65}
+  INTERVIEW QUESTION LADDER
+{'=' * 65}
+
+  Junior: "How does a short URL map to a long URL?"
+    → Base62-encode a Snowflake ID, store mapping in DB, SELECT on redirect.
+
+  Mid: "How do you handle 10,000 creates/sec?"
+    → Snowflake IDs (no coordination), sharded DB, write-through cache.
+
+  Senior: "A link goes viral. 100K reads/sec. Walk me through the layers."
+    → CDN absorbs 95%, write-through cache catches 4%, DB sees <1%.
+       Write-through is key: cache is warm from create(), no cold-miss stampede.
+
+  E6 distinguisher: "When would you NOT use write-through?"
+    → When reads are long-tail/unpredictable (search engine cache).
+       Write-through wastes cache space on keys that are never read.
+       It's correct HERE because every short URL WILL be read, usually
+       within seconds. The access pattern dictates the caching strategy.
+""")
+
+    # --- Self-check ---
+    print("=== Self-Check ===\n")
+    assert s["cdn_hits"] > 0, "CDN should have hits"
+    assert cdn_pct > 85, f"CDN hit rate too low: {cdn_pct:.1f}%"
+    print(f"  ✓ CDN hit rate: {cdn_pct:.1f}% (>85%)")
+
+    assert s["cache_hits"] > 0, "Cache should have hits"
+    print(f"  ✓ Write-through cache served {s['cache_hits']:,} requests")
+
+    assert s["db_reads"] < total_resolve * 0.05, "DB should see <5% of traffic"
+    print(f"  ✓ DB saw only {db_pct:.1f}% of traffic (<5%)")
+
+    assert num_reads + num_writes == NUM_REQUESTS
+    print(f"  ✓ All {NUM_REQUESTS:,} requests accounted for")
+
+    system.cleanup()
+    print("  ✓ All assertions passed\n")
+    print("  Done. The lazy path to a URL shortener that handles millions of redirects. 🎯")
