@@ -134,3 +134,164 @@ DELETE /{code}       → soft delete (is_active = 0)
 - None — moving to Phase 3
 
 ---
+
+## Phase 3: Write-Through Cache (Redis)
+**Date**: 2026-12-03
+**Stack**: Redis 7 (Docker) + FastAPI + SQLite
+
+### What I Got Right ✅
+- **Wanted real Redis, not a dict mock**: Right instinct — Redis teaches connection pooling, TTL, memory policies, pipeline batching. A dict teaches none of that.
+- **Knew write-through pattern**: From earlier discussion, already articulated create → write DB + write Redis.
+
+### What I Need to Revise 🔄
+- **Cache architecture — middleware vs service layer**: Picked middleware (c), but the production answer is a service class (b). Why? Middleware sees request/response but doesn't know what was created inside the endpoint. Write-through needs to happen INSIDE the create logic, not by parsing the response afterward. Also middleware hits every request (POST, GET, DELETE, health checks) — you'd need path filtering, which is reimplementing routing.
+- **Resolve cache miss flow — mixed up create and resolve**:
+  - Said "cache miss → write to DB and Redis" — WRONG for resolve
+  - Resolve is a READ path: cache miss → READ from DB → backfill Redis
+  - Writing to DB only happens in CREATE
+  - The two flows are:
+    ```
+    CREATE:  write DB → write Redis (write-through)
+    RESOLVE: check Redis → miss → READ DB → backfill Redis
+    ```
+- **Redis value structure — over-engineered it**:
+  - Proposed: `{longUrl, ttl, createdAt}` as the value
+  - Production answer: just the plain string `longUrl`
+  - Redis has NATIVE TTL (`SET key value EX seconds`) — don't store TTL in the value
+  - `createdAt` belongs in the DB, not the cache. Cache = dumb and fast.
+
+### Study Notes 📖
+
+**Redis as a cache (not a database):**
+```
+docker-compose.yml settings:
+  --maxmemory 50mb              # cap memory
+  --maxmemory-policy allkeys-lru  # evict least-recently-used when full
+  --save ""                     # no disk persistence (DB is source of truth)
+```
+
+**Three Redis commands for URL shortener:**
+```
+SET <code> <long_url> EX <ttl>   # write-through on create
+GET <code>                        # resolve: check cache
+DEL <code>                        # deactivate: invalidate cache
+```
+
+**Service layer pattern (why not middleware):**
+```python
+class URLService:
+    def __init__(self, db, redis):
+        self.db = db
+        self.redis = redis
+
+    def create(self, long_url):
+        # write DB + SET in Redis (write-through)
+
+    def resolve(self, code):
+        # GET from Redis → miss → SELECT from DB → SET in Redis (backfill)
+```
+Endpoints stay thin (HTTP only). Service owns caching + DB.
+When you add sharding later, change the service internals — endpoints don't change.
+
+**Monitoring Redis live:**
+```bash
+docker exec -it url-shortener-redis redis-cli MONITOR
+```
+Shows every SET/GET/DEL in real-time. Essential for debugging cache behavior.
+
+**GIL (Global Interpreter Lock) — Python threading explained:**
+```
+Python threads: only ONE runs Python code at a time (even on 16 cores)
+
+  BUT: GIL is released during I/O (network, disk)
+
+  redis.get("key")     → GIL released while waiting on network
+  db.execute("SELECT") → GIL released while waiting on disk
+  x = a + b            → GIL held (CPU work)
+
+  Thread 1: [send GET to Redis]---waiting---[got response][process]
+  Thread 2:    [send GET to Redis]---waiting---[got response][process]
+  Thread 3:       [send GET to Redis]---waiting---[got response][process]
+                   ↑ GIL released here, threads overlap during I/O waits
+
+  URL shortener = I/O-bound (Redis + DB) → threads work fine
+  Image processing = CPU-bound → GIL kills parallelism → use Go/Rust/multiprocessing
+```
+
+**Why lazy showed 3 DB reads not 50 (real Redis vs dict):**
+```
+Dict (in-process, 0 latency):
+  Time 0.000ms: All 50 threads check dict simultaneously → ALL MISS
+  Time 0.001ms: Thread 1 backfills (too late, all 50 already missed)
+  Result: 50 DB reads
+
+Real Redis (~0.1ms network round-trip):
+  Time 0.00ms: Thread 1 → GET → MISS
+  Time 0.05ms: Thread 2 → GET → MISS
+  Time 0.10ms: Thread 3 → GET → MISS
+  Time 0.15ms: Thread 1 finishes DB read → SET in Redis (backfill!)
+  Time 0.20ms: Thread 4 → GET → HIT (Thread 1 already backfilled)
+  Time 0.25ms: Thread 5-50 → all HIT
+  Result: 3 DB reads
+
+  Scaling problem:
+    50 threads,  0.2ms cold window → ~3 slip through   → 3 DB reads
+    100K threads, 0.2ms cold window → ~3,000 slip through → 3,000 DB reads
+    Write-through: 0 regardless of thread count
+```
+
+**Why write-through window = 0 for readers:**
+```
+  User clicks "Shorten":
+    create() runs:
+      1. INSERT into DB
+      2. SET in Redis        ← cache warm NOW
+      3. return short code   ← user gets the link
+
+  User shares link on Twitter → people start clicking
+
+  All readers find cache warm because:
+    - No one can click a URL they haven't received yet
+    - create() finished the SET BEFORE returning the code
+    - Window between "URL exists" and "cache has it" = 0 for readers
+```
+
+**When Go over Python? (for interviews)**
+```
+  Python is fine when: I/O-bound (web APIs, DB, Redis, HTTP)
+  Go is better when:
+    - Millions of concurrent connections (goroutines cheaper than threads)
+    - CPU-bound work (no GIL)
+    - Sub-millisecond app-layer latency matters
+    - Example: Bitly uses Go — billions of redirects/month
+```
+
+### What I Got Right (Updated) ✅
+- **create() and resolve() logic**: Described both flows correctly on second attempt:
+  - create: write DB then SET in Redis (write-through)
+  - resolve: GET from Redis, miss → read DB → backfill Redis
+- **Good follow-up questions**: Asked why lazy showed only 3 DB reads (not 50), and why write-through window is 0. Both show critical thinking.
+
+### What I Learned (Updated) 🔄
+- **Why lazy showed 3 DB reads not 50 with real Redis**: Python's GIL means threads take turns. Thread 1 backfills Redis in ~0.15ms. Only 3 threads got their GET in before the backfill landed. The other 47 arrived after → cache hit. With a dict (in-process, no network), all 50 check simultaneously → all miss.
+- **Why write-through window = 0 for readers**: No one can click a URL that hasn't been created yet. create() writes to Redis BEFORE returning the short code to the user. By the time the user shares the link, cache is already warm.
+- **GIL (Global Interpreter Lock)**: Python allows only one thread to run Python code at a time. BUT the GIL is released during I/O (network, disk). URL shortener is I/O-bound (Redis, DB), so threads overlap fine during waits. GIL matters for CPU-bound work, not for us.
+- **When to use Go over Python**: Millions of concurrent connections, CPU-bound work, sub-ms latency at app layer. Bitly uses Go because billions of redirects/month. For learning system design, Python is correct choice.
+
+### Code Written
+- `docker-compose.yml` — Redis 7 with LRU eviction, no persistence
+- `03_caching.py` — URLService class, FastAPI endpoints, thundering herd benchmark
+
+### Benchmark Results (Real Redis)
+```
+Lazy:          3 DB reads out of 50 threads (Redis backfill is fast enough to save 47)
+Write-through: 0 DB reads out of 50 threads (cache warm from create)
+```
+With a dict mock, lazy showed 50 DB reads (zero latency = all threads miss).
+With real Redis (~0.1ms round-trip), only 3 threads hit the cold window.
+BUT at 100K concurrent readers, those 3 become 3,000. Write-through: still 0.
+
+### Open Questions
+- None — moving to Phase 4
+
+---
