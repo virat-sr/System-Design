@@ -321,3 +321,152 @@ class ShardedStore:
         for conn in self.dbs.values():
             conn.close()
         shutil.rmtree(self.db_dir, ignore_errors=True)
+
+
+# ============================================================
+# URLService — same as Phase 3, but takes a Store
+# ============================================================
+
+CACHE_TTL = 3600  # 1 hour — default time a URL stays in Redis
+
+class URLService:
+    """The business logic layer. Owns cache + storage.
+
+    THIS CLASS DOES NOT KNOW ABOUT SHARDING.
+    It calls self.store.insert() and self.store.lookup().
+    Whether that store is SingleStore (1 DB) or ShardedStore (4 DBs)
+    is invisible here. That's the whole point of the swappable design.
+
+    Request flow:
+      create:   generate ID → store.insert() → redis.set()
+      resolve:  redis.get() → (miss?) → store.lookup() → redis.set()
+      deactivate: store.deactivate() → redis.delete()
+    """
+
+    def __init__(self, store, redis_client: redis.Redis):
+        # 'store' can be SingleStore or ShardedStore — same interface
+        self.store = store
+        self.redis = redis_client
+        self.id_gen = SnowflakeGenerator(datacenter_id=0, machine_id=1)
+
+    def create(self, long_url: str, created_by: str | None = None,
+               expires_in: int | None = None) -> str:
+        # 1. Generate a globally unique ID (Snowflake — from Phase 2)
+        snowflake_id = self.id_gen.generate()
+        # 2. Encode it as a short string (base62 — from Phase 1)
+        short_code = encode(snowflake_id)
+        now = time.time()
+        expires_at = now + expires_in if expires_in else None
+
+        # 3. Persist to database.
+        #    If store is ShardedStore, this internally does:
+        #      short_code → hash ring → shard_id → write to that shard's DB
+        #    If store is SingleStore, it just writes to the one DB.
+        #    WE DON'T CARE WHICH. Same method call either way.
+        self.store.insert(short_code, snowflake_id, long_url, created_by, now, expires_at)
+
+        # 4. Write-through cache: put in Redis immediately so the first
+        #    resolve() hits cache, not DB. (Learned in Phase 3)
+        ttl = expires_in if expires_in else CACHE_TTL
+        self.redis.set(short_code, long_url, ex=ttl)
+
+        return short_code
+
+    def resolve(self, short_code: str) -> str | None:
+        # LAYER 1: Check Redis first (sub-millisecond, in-memory)
+        cached = self.redis.get(short_code)
+        if cached is not None:
+            return cached.decode()
+
+        # LAYER 2: Cache miss — go to database.
+        # If ShardedStore: routes to the correct shard automatically.
+        # Redis doesn't know about shards. It just caches key→value.
+        row = self.store.lookup(short_code)
+        if not row:
+            return None
+
+        long_url, is_active, expires_at = row
+        if not is_active:
+            return None
+        if expires_at and time.time() > expires_at:
+            return None
+
+        # Backfill: put it in Redis so next request is a cache hit
+        self.redis.set(short_code, long_url, ex=CACHE_TTL)
+        return long_url
+
+    def deactivate(self, short_code: str) -> bool:
+        # Delete from DB and cache. Order matters:
+        # DB first (source of truth), then cache (derived).
+        result = self.store.deactivate(short_code)
+        self.redis.delete(short_code)
+        return result
+
+
+# ============================================================
+# FastAPI app — switch store with one line
+# ============================================================
+
+# --- SWITCH HERE ---
+# store = SingleStore("urls.db")            # single DB
+store = ShardedStore(num_shards=4)           # sharded (4 SQLite files)
+# -------------------
+
+redis_client = redis.Redis(host="localhost", port=6379, db=0)
+service = URLService(store, redis_client)
+
+app = FastAPI(title="URL Shortener (sharded)", version="0.3.0")
+
+
+class ShortenRequest(BaseModel):
+    url: HttpUrl
+    created_by: str | None = None
+    expires_in_seconds: int | None = None
+
+class ShortenResponse(BaseModel):
+    short_code: str
+    short_url: str
+    long_url: str
+
+
+@app.post("/shorten", response_model=ShortenResponse)
+def shorten(req: ShortenRequest):
+    short_code = service.create(
+        str(req.url), req.created_by, req.expires_in_seconds
+    )
+    return ShortenResponse(
+        short_code=short_code,
+        short_url=f"http://localhost:8000/{short_code}",
+        long_url=str(req.url),
+    )
+
+
+@app.get("/{code}")
+def resolve(code: str):
+    long_url = service.resolve(code)
+    if not long_url:
+        raise HTTPException(status_code=404, detail="Short URL not found")
+    return RedirectResponse(url=long_url, status_code=302)
+
+
+@app.delete("/{code}")
+def deactivate(code: str):
+    if not service.deactivate(code):
+        raise HTTPException(status_code=404, detail="Not found or already inactive")
+    return {"status": "deactivated", "short_code": code}
+
+
+@app.get("/stats/cache")
+def cache_stats():
+    info = redis_client.info("memory")
+    result = {
+        "cache_hits": int(redis_client.info("stats")["keyspace_hits"]),
+        "cache_misses": int(redis_client.info("stats")["keyspace_misses"]),
+        "redis_memory": info["used_memory_human"],
+        "redis_keys": redis_client.dbsize(),
+        "store_type": type(store).__name__,
+        "db_reads": store.read_count,
+    }
+    if isinstance(store, ShardedStore):
+        result["shard_distribution"] = store.distribution()
+    return result
