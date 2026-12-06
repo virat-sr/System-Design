@@ -470,3 +470,144 @@ def cache_stats():
     if isinstance(store, ShardedStore):
         result["shard_distribution"] = store.distribution()
     return result
+
+
+# ==================== DEMO ====================
+# Run with: uv run python -X utf8 04_sharding.py
+# This benchmarks SingleStore vs ShardedStore and proves consistent
+# hashing moves fewer keys than hash-mod when adding a shard.
+
+if __name__ == "__main__":
+
+    redis_client.flushdb()  # Start clean
+
+    NUM_URLS = 2_000
+    NUM_SHARDS = 4
+
+    print("=" * 60)
+    print("  SHARDING DEMO: SingleStore vs ShardedStore")
+    print("=" * 60)
+
+    # ---- PART 1: Benchmark SingleStore (baseline) ----
+    # All 2000 URLs go into ONE SQLite file. This is the bottleneck we're solving.
+    print(f"\n--- SingleStore: {NUM_URLS:,} URLs ---\n")
+    single = SingleStore("test_single.db")
+    single_svc = URLService(single, redis_client)
+    redis_client.flushdb()
+
+    start = time.perf_counter()
+    codes = []
+    for i in range(NUM_URLS):
+        code = single_svc.create(f"https://example.com/page/{i}")
+        codes.append(code)
+    single_time = time.perf_counter() - start
+
+    print(f"  Created {NUM_URLS:,} URLs in {single_time*1000:.0f}ms")
+    print(f"  Store type: {type(single).__name__}")
+
+    # Resolve all — flush Redis first so EVERY resolve hits the DB
+    start = time.perf_counter()
+    redis_client.flushdb()
+    for code in codes:
+        single_svc.resolve(code)
+    single_resolve = time.perf_counter() - start
+    print(f"  Resolved {NUM_URLS:,} in {single_resolve*1000:.0f}ms (all DB reads, cache flushed)")
+
+    single.cleanup()
+    os.remove("test_single.db")
+
+    # ---- PART 2: Benchmark ShardedStore ----
+    # Same 2000 URLs, but split across 4 SQLite files via consistent hashing.
+    # In production: 4 separate DB servers, each handling ~500 URLs.
+    print(f"\n--- ShardedStore: {NUM_URLS:,} URLs across {NUM_SHARDS} shards ---\n")
+    sharded = ShardedStore(num_shards=NUM_SHARDS)
+    shard_svc = URLService(sharded, redis_client)
+    redis_client.flushdb()
+
+    start = time.perf_counter()
+    codes = []
+    for i in range(NUM_URLS):
+        code = shard_svc.create(f"https://example.com/page/{i}")
+        codes.append(code)
+    shard_time = time.perf_counter() - start
+
+    print(f"  Created {NUM_URLS:,} URLs in {shard_time*1000:.0f}ms")
+    print(f"  Store type: {type(sharded).__name__}")
+
+    # Show how evenly URLs are distributed across shards.
+    # With 150 virtual nodes, each shard should get ~25% (±a few %).
+    # Without virtual nodes, one shard might get 60% — hotspot.
+    dist = sharded.distribution()
+    expected = NUM_URLS // NUM_SHARDS
+    for shard_id, count in sorted(dist.items()):
+        bar = "#" * (count * 40 // max(dist.values()))
+        deviation = abs(count - expected) / expected * 100
+        print(f"  Shard {shard_id}: {count:>5} URLs  {bar}  (+/-{deviation:.1f}%)")
+
+    # Resolve all
+    start = time.perf_counter()
+    redis_client.flushdb()
+    for code in codes:
+        shard_svc.resolve(code)
+    shard_resolve = time.perf_counter() - start
+    print(f"\n  Resolved {NUM_URLS:,} in {shard_resolve*1000:.0f}ms (all DB reads, cache flushed)")
+
+    # ---- PART 3: Resharding — the whole reason consistent hashing exists ----
+    # Scenario: you have 4 shards and need to add a 5th (traffic grew).
+    # Question: how many existing URLs now map to a DIFFERENT shard?
+    #
+    # With hash % N:  hash("abc") % 4 ≠ hash("abc") % 5 for ~80% of keys.
+    #   Those 80% are now on the "wrong" shard → cache miss storm → DB overload.
+    #
+    # With consistent hashing: only ~1/N (~20%) of keys move.
+    #   The new shard only "steals" from its clockwise neighbor.
+    print(f"\n--- Resharding: {NUM_SHARDS} -> {NUM_SHARDS + 1} shards ---\n")
+
+    # Simulate: build two rings (before and after adding shard 4)
+    ring_before = ConsistentHashRing()
+    for i in range(NUM_SHARDS):
+        ring_before.add_shard(i)
+
+    ring_after = ConsistentHashRing()
+    for i in range(NUM_SHARDS + 1):
+        ring_after.add_shard(i)
+
+    # Count how many keys changed shard assignment
+    moved = sum(1 for c in codes if ring_before.shard_for(c) != ring_after.shard_for(c))
+    print(f"  Consistent hashing: {moved:,}/{NUM_URLS:,} keys moved ({moved/NUM_URLS:.1%})")
+    print(f"  Theoretical (1/N):  ~{NUM_URLS/(NUM_SHARDS+1):.0f} ({1/(NUM_SHARDS+1):.1%})")
+
+    # Compare: naive hash-mod moves WAY more keys
+    moved_mod = sum(
+        1 for c in codes
+        if int(hashlib.md5(c.encode()).hexdigest(), 16) % NUM_SHARDS !=
+           int(hashlib.md5(c.encode()).hexdigest(), 16) % (NUM_SHARDS + 1)
+    )
+    print(f"  Hash-mod:           {moved_mod:,}/{NUM_URLS:,} keys moved ({moved_mod/NUM_URLS:.1%})")
+
+    # --- Swappability proof ---
+    print(f"""
+{'=' * 60}
+  SWAPPABILITY: One-line switch
+{'=' * 60}
+
+  store = SingleStore("urls.db")       # <- single DB
+  store = ShardedStore(num_shards=4)   # <- sharded
+
+  URLService, Redis cache, FastAPI endpoints: ZERO changes.
+  Cache doesn't know about shards. Endpoints don't know about storage.
+""")
+
+    # --- Self-check ---
+    print("=== Self-Check ===\n")
+    for shard_id, count in dist.items():
+        assert abs(count - expected) / expected < 0.20, f"Shard {shard_id} too skewed"
+    print(f"  Pass: Distribution within +/-20% per shard")
+    assert moved < moved_mod, "Consistent hashing should move fewer keys"
+    print(f"  Pass: Consistent hashing moved fewer keys ({moved} < {moved_mod})")
+    assert sharded.count() == NUM_URLS, "Total count should match"
+    print(f"  Pass: Total URLs across shards = {NUM_URLS:,}")
+    print("  All assertions passed")
+
+    sharded.cleanup()
+    redis_client.flushdb()
