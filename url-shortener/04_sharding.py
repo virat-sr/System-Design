@@ -135,3 +135,189 @@ class ConsistentHashRing:
 
         # Look up which shard_id owns the point we landed on
         return self.ring_map[self.ring[idx]]
+
+
+# ============================================================
+# Store interface — SingleStore and ShardedStore
+# ============================================================
+
+SCHEMA = """
+    CREATE TABLE IF NOT EXISTS urls (
+        short_code   TEXT PRIMARY KEY,
+        snowflake_id INTEGER NOT NULL,
+        long_url     TEXT NOT NULL,
+        created_by   TEXT,
+        created_at   REAL NOT NULL,
+        expires_at   REAL,
+        is_active    INTEGER DEFAULT 1
+    )
+"""
+
+
+class SingleStore:
+    """One SQLite database. Simple, no sharding.
+
+    This is the "before" — everything in one DB file.
+    Works fine until writes exceed what one DB can handle.
+    """
+
+    def __init__(self, db_path: str = "urls.db"):
+        # check_same_thread=False: SQLite normally only allows the thread
+        # that created the connection to use it. We disable that because
+        # FastAPI/uvicorn uses multiple threads. Our threading.Lock below
+        # handles safety instead.
+        self.db = sqlite3.connect(db_path, check_same_thread=False)
+
+        # WAL = Write-Ahead Logging. Allows readers and ONE writer to
+        # work simultaneously (readers don't block writer, writer doesn't
+        # block readers). Default SQLite mode blocks everything.
+        self.db.execute("PRAGMA journal_mode=WAL")
+        self.db.execute(SCHEMA)
+        self.db.commit()
+
+        # This lock protects the SQLite connection from concurrent writes.
+        # It's a LOCAL in-process lock (not a distributed lock).
+        # Same idea as the Snowflake generator's lock.
+        self.lock = threading.Lock()
+
+        # Track how many times we hit the DB (vs Redis cache)
+        self.read_count = 0
+
+    def insert(self, short_code: str, snowflake_id: int, long_url: str,
+               created_by: str | None, created_at: float, expires_at: float | None):
+        with self.lock:
+            self.db.execute(
+                """INSERT INTO urls (short_code, snowflake_id, long_url, created_by, created_at, expires_at)
+                   VALUES (?, ?, ?, ?, ?, ?)""",
+                (short_code, snowflake_id, long_url, created_by, created_at, expires_at),
+            )
+            self.db.commit()
+
+    def lookup(self, short_code: str) -> tuple | None:
+        """Returns (long_url, is_active, expires_at) or None."""
+        with self.lock:
+            self.read_count += 1
+            return self.db.execute(
+                "SELECT long_url, is_active, expires_at FROM urls WHERE short_code = ?",
+                (short_code,),
+            ).fetchone()
+
+    def deactivate(self, short_code: str) -> bool:
+        with self.lock:
+            result = self.db.execute(
+                "UPDATE urls SET is_active = 0 WHERE short_code = ? AND is_active = 1",
+                (short_code,),
+            )
+            self.db.commit()
+            return result.rowcount > 0
+
+    def count(self) -> int:
+        return self.db.execute("SELECT COUNT(*) FROM urls").fetchone()[0]
+
+    def cleanup(self):
+        self.db.close()
+
+
+class ShardedStore:
+    """N SQLite databases, routed by consistent hashing.
+
+    This is the "after" — data split across multiple DB files.
+    Each shard is an independent SQLite DB that handles a subset of keys.
+
+    In production these would be separate Postgres/MySQL servers on
+    different machines. We use SQLite files to simulate the concept
+    without needing multiple DB servers.
+
+    KEY DESIGN: ShardedStore has the SAME methods as SingleStore
+    (insert, lookup, deactivate, count, cleanup). URLService calls
+    them identically — it doesn't know or care if data is in 1 DB
+    or 4. That's the swappability.
+    """
+
+    def __init__(self, num_shards: int = 4, db_dir: str | None = None):
+        self.num_shards = num_shards
+        # Each shard gets its own .db file in a temp directory
+        self.db_dir = db_dir or tempfile.mkdtemp(prefix="url_shards_")
+        self.lock = threading.Lock()
+        self.read_count = 0
+
+        # Build the consistent hash ring and register all shards.
+        # After this, ring.shard_for("any_key") returns 0, 1, 2, or 3.
+        self.ring = ConsistentHashRing()
+        for i in range(num_shards):
+            self.ring.add_shard(i)
+
+        # Create one SQLite database per shard.
+        # In production: each of these is a separate DB server.
+        self.dbs: dict[int, sqlite3.Connection] = {}
+        for i in range(num_shards):
+            path = os.path.join(self.db_dir, f"shard_{i}.db")
+            conn = sqlite3.connect(path, check_same_thread=False)
+            conn.execute("PRAGMA journal_mode=WAL")
+            conn.execute(SCHEMA)
+            conn.commit()
+            self.dbs[i] = conn
+
+    def _get_shard(self, short_code: str) -> sqlite3.Connection:
+        """Route a key to its shard. This is the ONLY place sharding logic lives.
+
+        Every read and write calls this first:
+          short_code → hash ring → shard_id → database connection
+
+        The caller never picks a shard — the ring decides deterministically.
+        Same key always maps to the same shard (unless shards are added/removed).
+        """
+        shard_id = self.ring.shard_for(short_code)
+        return self.dbs[shard_id]
+
+    def insert(self, short_code: str, snowflake_id: int, long_url: str,
+               created_by: str | None, created_at: float, expires_at: float | None):
+        # Step 1: Ask the ring which shard owns this short_code
+        db = self._get_shard(short_code)
+        # Step 2: Write to ONLY that shard (not all of them)
+        with self.lock:
+            db.execute(
+                """INSERT INTO urls (short_code, snowflake_id, long_url, created_by, created_at, expires_at)
+                   VALUES (?, ?, ?, ?, ?, ?)""",
+                (short_code, snowflake_id, long_url, created_by, created_at, expires_at),
+            )
+            db.commit()
+
+    def lookup(self, short_code: str) -> tuple | None:
+        # Same key → same hash → same shard → finds the data.
+        # If we routed to a DIFFERENT shard, the data wouldn't be there.
+        # That's why consistent hashing matters for resharding — it
+        # minimizes how many keys end up on the "wrong" shard.
+        db = self._get_shard(short_code)
+        with self.lock:
+            self.read_count += 1
+            return db.execute(
+                "SELECT long_url, is_active, expires_at FROM urls WHERE short_code = ?",
+                (short_code,),
+            ).fetchone()
+
+    def deactivate(self, short_code: str) -> bool:
+        db = self._get_shard(short_code)
+        with self.lock:
+            result = db.execute(
+                "UPDATE urls SET is_active = 0 WHERE short_code = ? AND is_active = 1",
+                (short_code,),
+            )
+            db.commit()
+            return result.rowcount > 0
+
+    def distribution(self) -> dict[int, int]:
+        """Count of URLs per shard — used to check if distribution is even."""
+        return {
+            i: conn.execute("SELECT COUNT(*) FROM urls").fetchone()[0]
+            for i, conn in self.dbs.items()
+        }
+
+    def count(self) -> int:
+        # Total = sum across ALL shards. No single shard has the full count.
+        return sum(self.distribution().values())
+
+    def cleanup(self):
+        for conn in self.dbs.values():
+            conn.close()
+        shutil.rmtree(self.db_dir, ignore_errors=True)
