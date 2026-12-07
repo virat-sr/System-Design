@@ -234,3 +234,88 @@ docker compose down
 **What this does:** Stops and removes the Redis container. Data is gone (we disabled persistence — that's intentional).
 
 ---
+
+## Phase 4: Sharding
+
+```bash
+uv run python -X utf8 04_sharding.py
+```
+
+**What this does:** Distributes URLs across 4 SQLite files (simulating 4 database shards). Then shows what happens when you add a 5th shard.
+
+**What to look for:**
+- Even distribution across 4 shards (each within ±10%)
+- Hash-mod resharding: ~79% of keys move to the wrong shard
+- Consistent hashing resharding: ~17% of keys move (close to theoretical 1/N = 20%)
+
+**Key insight:** E5 picks `hash % N` and ships. E6 asks "what happens when N changes?" before writing a line of code.
+
+---
+
+## Phase 5: CDN Simulation
+
+```bash
+uv run python -X utf8 05_cdn_sim.py
+```
+
+**What this does:** Simulates 4 CDN edge nodes handling 100K requests with Zipfian traffic distribution (20% of URLs get 80% of traffic).
+
+**What to look for:**
+- 99%+ CDN hit rate — origin sees less than 1% of traffic
+- Top URL gets ~21% of all requests (Zipfian power law)
+- Staleness demo: deleted URL still served by edges until TTL expires
+
+**Key insight:** CDN only works because traffic is Zipfian. Uniform traffic = 0% cache benefit for unique URLs.
+
+---
+
+## Phase 6: Full Stack + Load Test
+
+```bash
+uv run python -X utf8 06_full_stack.py
+```
+
+**What this does:** Wires all layers together (CDN → write-through cache → sharded DB) and runs a 50K-request load test.
+
+**What to look for:**
+- CDN absorbs ~96%, cache ~4%, DB ~0%
+- Back-of-envelope: at 12K RPS, a single Postgres replica is enough
+- Interview question ladder (Junior → Mid → Senior → E6)
+
+---
+
+## Tests
+
+```bash
+uv run python -X utf8 test_shortener.py
+```
+
+---
+
+## Useful Docker Commands
+
+```bash
+docker compose up -d        # Start Redis in background
+docker compose down          # Stop and remove Redis
+docker compose logs redis    # View Redis logs
+docker ps                    # List running containers
+docker exec -it url-shortener-redis redis-cli           # Interactive Redis shell
+docker exec -it url-shortener-redis redis-cli MONITOR   # Watch commands live
+```
+
+---
+
+## Summary of Numbers
+
+| Phase | Key Result |
+|-------|-----------|
+| 3 — Caching | Lazy: many DB reads. Write-through: **0**. One extra line. |
+| 4 — Sharding | Hash-mod reshard: **79%** keys move. Consistent: **17%**. |
+| 5 — CDN | **99%** edge hit rate. Origin sees <1%. |
+| 6 — Full Stack | CDN 96% + cache 4% + DB 0% = single replica is enough. |
+
+---
+
+## Note on `-X utf8`
+
+Windows uses cp1252 encoding by default. The demos use Unicode characters (arrows, check marks, box drawing). The `-X utf8` flag tells Python to use UTF-8 for stdout. If you get encoding errors, that flag is the fix.
