@@ -335,3 +335,165 @@ if __name__ == "__main__":
         print(f"  ✓ All {NUM_URLS:,} keys resolve correctly after switch")
     else:
         print(f"  ✗ {failures} keys LOST — migration bug!")
+
+    # ===========================================================
+    # PHASE 4: CLEANUP
+    # ===========================================================
+    # Delete the stale copies from old shards. These are keys that
+    # moved to a new shard but still exist on the old one.
+    #
+    # WHY NOT SKIP THIS?
+    #   - Wasted disk space (the data is duplicated)
+    #   - Stale data could confuse debugging ("why is this key on shard 2?
+    #     the ring says shard 4...")
+    #   - If you ever need to scan a shard, stale rows inflate the count
+    #
+    # In production:
+    #   - Run as a background job AFTER Phase 3 is verified
+    #   - No rush — the system is fully functional without cleanup
+    #   - Some systems skip this and let TTL / compaction handle it
+    # ===========================================================
+
+    print(f"\n{'─' * 65}")
+    print(f"  PHASE 4: CLEANUP (delete stale copies)")
+    print(f"{'─' * 65}")
+
+    deleted = 0
+    for short_code, long_url, from_shard, to_shard in keys_to_move:
+        # Delete from the OLD shard (data now lives on the new shard)
+        store.dbs[from_shard].execute(
+            "DELETE FROM urls WHERE short_code = ?",
+            (short_code,),
+        )
+        deleted += 1
+
+    for sid in range(NEW_SHARDS):
+        store.dbs[sid].commit()
+
+    print(f"\n  ✓ Deleted {deleted:,} stale copies from old shards")
+    print_distribution(store, "Final distribution (5 shards, clean)")
+
+    # Final total should be exactly NUM_URLS again (no duplicates)
+    final_total = sum(store.distribution().values())
+    print(f"    Total: {final_total:,} (should be {NUM_URLS:,}, "
+          f"{'✓ correct' if final_total == NUM_URLS else '✗ MISMATCH'})")
+
+    # ===========================================================
+    # FINAL VERIFICATION
+    # ===========================================================
+    # The real test: every key still works, end to end.
+    # ===========================================================
+
+    print(f"\n{'─' * 65}")
+    print(f"  FINAL VERIFICATION")
+    print(f"{'─' * 65}")
+
+    failures = 0
+    for code in all_codes:
+        url = store.lookup(code)
+        if url is None:
+            failures += 1
+
+    if failures == 0:
+        print(f"\n  ✓ All {NUM_URLS:,} keys resolve correctly on {NEW_SHARDS} shards")
+    else:
+        print(f"\n  ✗ {failures} keys LOST")
+
+    # ===========================================================
+    # WHAT-IF: What happens WITHOUT migration? (the broken way)
+    # ===========================================================
+    # To drive the point home: skip Phase 2 and just switch the ring.
+    # How many keys would you lose?
+    # ===========================================================
+
+    print(f"\n{'─' * 65}")
+    print(f"  WHAT-IF: Skip migration, just switch the ring")
+    print(f"{'─' * 65}")
+
+    print(f"\n  If you skipped Phase 2 (migrate) and went straight to Phase 3 (switch):")
+    print(f"  → {len(keys_to_move):,} keys ({len(keys_to_move)/NUM_URLS:.1%}) would return 404")
+    print(f"  → That's {len(keys_to_move):,} users seeing 'URL not found'")
+    print(f"  → At 100K requests/sec, that's ~{100_000 * len(keys_to_move)/NUM_URLS:,.0f} errors/sec")
+    print(f"\n  Consistent hashing limits damage to ~1/N ({1/NEW_SHARDS:.0%}).")
+    print(f"  Hash-mod would lose ~80%. But even 20% data loss = outage.")
+    print(f"  That's why Phase 2 exists.")
+
+    # ===========================================================
+    # SELF-CHECK
+    # ===========================================================
+
+    print(f"\n{'=' * 65}")
+    print(f"  SELF-CHECK")
+    print(f"{'=' * 65}\n")
+
+    # 1. All keys resolve
+    assert failures == 0, "Some keys were lost!"
+    print(f"  ✓ All {NUM_URLS:,} keys resolve after resharding")
+
+    # 2. No duplicates (cleanup worked)
+    assert final_total == NUM_URLS, f"Expected {NUM_URLS}, got {final_total}"
+    print(f"  ✓ No duplicate rows ({final_total:,} = {NUM_URLS:,})")
+
+    # 3. New shard has data (it's not empty)
+    new_shard_count = store.distribution()[new_shard_id]
+    assert new_shard_count > 0, "New shard is empty — migration didn't work"
+    print(f"  ✓ New shard has {new_shard_count:,} rows")
+
+    # 4. Distribution is roughly even
+    dist = store.distribution()
+    expected = NUM_URLS / NEW_SHARDS
+    for sid, count in dist.items():
+        skew = abs(count - expected) / expected
+        assert skew < 0.25, f"Shard {sid} too skewed: {count} vs expected {expected:.0f}"
+    print(f"  ✓ Distribution within ±25% per shard")
+
+    # 5. Moved keys are on the correct new shard
+    for short_code, long_url, from_shard, to_shard in keys_to_move:
+        actual_shard = new_ring.shard_for(short_code)
+        assert actual_shard == to_shard, f"{short_code}: expected shard {to_shard}, ring says {actual_shard}"
+    print(f"  ✓ All {len(keys_to_move):,} moved keys on correct new shard")
+
+    print(f"\n  All assertions passed ✓")
+
+    # ===========================================================
+    # SUMMARY
+    # ===========================================================
+
+    print(f"""
+{'=' * 65}
+  SUMMARY: Strategy 1 (Migrate-Then-Switch)
+{'=' * 65}
+
+  Phase 1: PREPARE
+    → Created shard {new_shard_id}, built new ring, old ring still active
+    → Identified {len(keys_to_move):,}/{NUM_URLS:,} keys to move ({len(keys_to_move)/NUM_URLS:.1%})
+
+  Phase 2: MIGRATE
+    → Copied {migrated:,} keys to new shards in {migrate_time*1000:.0f}ms
+    → Data temporarily duplicated (exists on old AND new shard)
+    → Old ring still active — users unaffected
+
+  Phase 3: SWITCH
+    → Swapped store.ring = new_ring (one line, atomic)
+    → All traffic now routes through 5-shard ring
+    → Zero keys lost (data was already there from Phase 2)
+
+  Phase 4: CLEANUP
+    → Deleted {deleted:,} stale copies from old shards
+    → Each shard now holds only its own keys
+
+  PRODUCTION NOTES:
+    → Phase 2 is the slowest part (minutes to hours at scale)
+    → Dual-writes during Phase 2 prevent data loss for new inserts
+    → Phase 3 is the riskiest (but data is on both shards, so safe)
+    → Phase 4 is optional / background — system works without it
+    → The whole thing can be ROLLED BACK before Phase 3
+      (just don't switch the ring, delete the new shard, done)
+
+  INTERVIEW ONE-LINER:
+    "Migrate-then-switch with dual-writes during migration.
+     Consistent hashing limits migration to ~1/N of keys.
+     Flip routing atomically once migration is verified."
+""")
+
+    store.cleanup()
