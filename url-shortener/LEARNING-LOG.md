@@ -295,3 +295,129 @@ BUT at 100K concurrent readers, those 3 become 3,000. Write-through: still 0.
 - None — moving to Phase 4
 
 ---
+
+## Phase 4: Sharding
+**Date**: 2026-12-03
+**Stack**: Application-level sharding with consistent hashing
+
+### What I Got Right ✅
+- **Consistent hashing**: Knew it's the right approach for shard routing.
+- **Asked about production tools**: Good instinct — wanted to know real-world approaches, not just theory.
+- **MD5**: Knew it's a cryptographic hash function that produces 128-bit output.
+- **bisect**: Knew it inserts into a sorted list while maintaining order, returns the insertion index. Connected it to "walk clockwise on the ring" with guidance.
+
+### What I Need to Revise 🔄
+- **Redis doesn't care about shards**: Thought Redis needs to know which shard data lives on. Wrong. Redis just stores `short_code → long_url`. The shard router sits BELOW Redis, between the service and the DB. Cache = access concern, sharding = storage concern. They're orthogonal.
+- **Shard router is just a function**: Not a separate service or tool. It's `which_shard(key) → int` in your application code. The function decides which DB to query.
+- **Why hash-mod breaks on reshard**: Didn't remember this. `hash(key) % 4` and `hash(key) % 5` give different results for ~80% of keys. Those keys are now "on the wrong shard" — reads return not-found, need to migrate millions of rows.
+- **Ring wrap-around**: Said "last index" but it's actually past the end (out of bounds). The wrap to index 0 is what makes it a ring — circular, not a list with edges.
+- **Why MD5 not Python hash()**: Didn't know. Python `hash()` is salted (different every restart). MD5 is deterministic — all app servers must agree on which shard owns a key.
+- **Virtual nodes (150 per shard)**: Didn't know why. With 1 position per shard, hash placement is random — one shard could get a huge arc (60% of keys) while another gets 5%. With 150 positions, each shard is spread across the ring. Gaps average out → even distribution (±3-7%). Like rolling a die 150 times averages to ~3.5.
+
+### Study Notes 📖
+
+**Shard router = a function in your code:**
+```python
+def which_shard(short_code: str) -> int:
+    return hash(short_code) % num_shards  # simple but breaks on resize
+```
+
+**Why hash-mod breaks (example):**
+```
+4 shards:                    5 shards (added one):
+hash("abc") % 4 = 2         hash("abc") % 5 = 3  ← MOVED (data still on shard 2!)
+hash("def") % 4 = 0         hash("def") % 5 = 0  ← same (lucky)
+hash("ghi") % 4 = 3         hash("ghi") % 5 = 4  ← MOVED
+hash("jkl") % 4 = 1         hash("jkl") % 5 = 1  ← same (lucky)
+hash("mno") % 4 = 2         hash("mno") % 5 = 3  ← MOVED
+
+Result: 3/5 (60%) keys moved. At scale: ~75-80% move.
+Consistent hashing: only ~1/N (~20%) move.
+```
+
+**How layers interact (orthogonal):**
+```
+  Redis cache     — knows: short_code → long_url (flat, no shards)
+  Shard Router    — knows: short_code → which DB instance
+  URLService      — coordinates both, sits in the middle
+
+  Add more shards? Redis doesn't change.
+  Switch Redis to Memcached? Sharding doesn't change.
+```
+
+**Production sharding tools:**
+| Tool | What | Used By |
+|------|------|---------|
+| Application-level | Router function in your code | Pinterest, early Instagram |
+| Vitess | Proxy between app and MySQL, transparent sharding | YouTube, Slack, GitHub |
+| Citus | Postgres extension, shard by column | Microsoft, Algolia |
+| Redis Cluster | Redis shards itself across nodes (16384 hash slots) | Large Redis deployments |
+| ProxySQL / PgBouncer | Connection pooler + query router | Widely used |
+
+### What I Got Right (Updated) ✅
+- **Swappable storage**: Asked for single DB and sharded to be switchable with one line. Good software design instinct — led to SingleStore/ShardedStore with a common interface.
+
+### Study Notes (Updated) 📖
+
+**Swappable store pattern:**
+```python
+# Same interface, different backends
+class SingleStore:
+    def insert(...): ...
+    def lookup(...): ...
+
+class ShardedStore:
+    def insert(...): ...    # routes to correct shard internally
+    def lookup(...): ...    # routes to correct shard internally
+
+# URLService doesn't know or care which one:
+store = SingleStore("urls.db")          # one-line switch
+store = ShardedStore(num_shards=4)      # one-line switch
+service = URLService(store, redis)      # same either way
+```
+
+**Consistent hashing ring (how it works):**
+```
+1. Place shards at positions on a ring (hash their names)
+2. To find shard for a key: hash the key, walk clockwise to nearest shard
+3. Adding a shard only affects keys between it and the next shard
+   → ~1/N keys move instead of ~80%
+
+   Shard A -------- Shard B -------- Shard C
+         ^                    ^
+         |                    |
+   keys here → Shard B    keys here → Shard C
+
+   Add Shard D between A and B:
+   Only keys between A and D move to D. Everything else stays.
+```
+
+### Benchmark Results
+```
+Resharding 4 -> 5 shards:
+  Consistent hashing: 18.2% keys moved (close to theoretical 20%)
+  Hash-mod:           79.7% keys moved (disaster)
+
+Distribution across 4 shards: +/-3-7% (even)
+```
+
+### Code Written
+- `04_sharding.py` — SingleStore, ShardedStore, ConsistentHashRing, swappable URLService, FastAPI app
+
+### Open Questions
+- CDN layer (Phase 5)
+
+---
+
+## Earlier Design Discussion (Pre-Phase)
+**Date**: 2026-12-01
+
+### What I Got Right ✅
+- **Full redirect flow**: CDN → Redis → Postgres, with TTL, LRU eviction, read replicas
+- **Write-through on create** (the E5/E6 signal): Knew to write to Redis synchronously at creation time, not lazy. Articulated WHY: bimodal access pattern, link goes viral seconds after creation, first read is a stampede on cold key
+- **Duplicate handling**: Knew DB constraint handles collision, no separate lock needed
+- **Target metrics**: p99 < 10ms for 12K redirects, 95% CDN hit rate
+
+### What I Need to Revise 🔄
+- **Deduplication vs collision**: These are different. Collision = two different long URLs get same short code (solved by UNIQUE constraint). Deduplication = same long URL submitted twice, do they get same code? Answer: NO — different codes for privacy (User A can't see User B's analytics) and simplicity.
+- **E5/E6**: Didn't know what these meant initially. Now clear: engineer leveling bands.
