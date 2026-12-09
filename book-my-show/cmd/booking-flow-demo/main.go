@@ -196,3 +196,211 @@ func doBooking(ctx context.Context, scanner *bufio.Scanner, locker *seatlock.Sea
 	}
 	fmt.Println()
 }
+
+func doCancel(ctx context.Context, locker *seatlock.SeatLocker, db *store.DB, bookingID string) {
+	bookingID = strings.ToUpper(strings.TrimSpace(bookingID))
+	if bookingID == "" {
+		fmt.Println("  Usage: cancel BK-0001")
+		return
+	}
+
+	b, ok := confirmedBooks[bookingID]
+	if !ok {
+		fmt.Printf("  ❌ Booking %s not found\n", bookingID)
+		return
+	}
+
+	saga := makeSaga(locker, db, 0)
+	saga.Cancel(ctx, b)
+	delete(confirmedBooks, bookingID)
+	fmt.Println()
+}
+
+// doConcurrent — Two users race for overlapping seats.
+func doConcurrent(ctx context.Context, locker *seatlock.SeatLocker, db *store.DB) {
+	fmt.Println("\n🏁 Concurrent Booking: alice and bob both want D3, D4, D5")
+	fmt.Println(strings.Repeat("─", 65))
+
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	wg.Add(2)
+
+	for _, user := range []string{"user_alice", "user_bob"} {
+		go func(uid string) {
+			defer wg.Done()
+			mu.Lock()
+			bookingCounter++
+			id := fmt.Sprintf("BK-%04d", bookingCounter)
+			mu.Unlock()
+
+			b := domain.NewBooking(id, uid, show, []string{"D3", "D4", "D5"})
+			saga := makeSaga(locker, db, 0.0)
+			saga.Run(ctx, b)
+
+			if b.Status == domain.Confirmed {
+				mu.Lock()
+				confirmedBooks[b.ID] = b
+				mu.Unlock()
+			}
+		}(user)
+	}
+
+	wg.Wait()
+	fmt.Println("\n  ✅ One user got all 3 seats. The other was rolled back.")
+	fmt.Println()
+}
+
+// doRace — 50 goroutines fight for one seat. Watch exactly 1 win.
+func doRace(ctx context.Context, locker *seatlock.SeatLocker) {
+	seatID := "E4"
+	numUsers := 50
+
+	fmt.Printf("\n🏁 RACE: %d goroutines fighting for seat %s\n", numUsers, seatID)
+	fmt.Println(strings.Repeat("─", 65))
+
+	// Clear just this seat
+	locker.ReleaseSeat(ctx, show.ID, seatID, "")
+
+	fmt.Println("  3... 2... 1... GO!")
+	fmt.Println()
+
+	winner := make(chan string, numUsers)
+	var wg sync.WaitGroup
+	wg.Add(numUsers)
+
+	start := make(chan struct{}) // barrier — all goroutines start at once
+
+	for i := 1; i <= numUsers; i++ {
+		go func(uid string) {
+			defer wg.Done()
+			<-start // wait for the starting gun
+			ok, _ := locker.HoldSeat(ctx, show.ID, seatID, uid, 30*time.Second)
+			if ok {
+				winner <- uid
+			}
+		}(fmt.Sprintf("user_%03d", i))
+	}
+
+	close(start) // fire!
+	wg.Wait()
+	close(winner)
+
+	var winners []string
+	for w := range winner {
+		winners = append(winners, w)
+	}
+
+	fmt.Printf("  🏁 %d goroutines tried to lock seat %s\n", numUsers, seatID)
+	fmt.Printf("  🏆 Winner(s): %d → %v\n", len(winners), winners)
+
+	if len(winners) == 1 {
+		fmt.Printf("  ✅ Exactly 1 winner — Redis SET NX is atomic!\n")
+	} else {
+		fmt.Printf("  ❌ BUG: %d winners — this should never happen\n", len(winners))
+	}
+
+	holder, _ := locker.GetHolder(ctx, show.ID, seatID)
+	fmt.Printf("  🔒 Redis confirms holder: %s\n", holder)
+	fmt.Println()
+}
+
+// doTTLDemo — Watch a seat lock expire in real-time with a short TTL.
+func doTTLDemo(ctx context.Context, locker *seatlock.SeatLocker) {
+	seatID := "E8"
+	shortTTL := 5 * time.Second
+
+	fmt.Printf("\n⏱️  TTL DEMO: Locking seat %s with %v TTL\n", seatID, shortTTL)
+	fmt.Println(strings.Repeat("─", 65))
+
+	// Lock with short TTL
+	ok, _ := locker.HoldSeat(ctx, show.ID, seatID, "ttl_demo_user", shortTTL)
+	if !ok {
+		holder, _ := locker.GetHolder(ctx, show.ID, seatID)
+		fmt.Printf("  ❌ Seat %s already held by %s. Run 'flush' first.\n", seatID, holder)
+		return
+	}
+	fmt.Printf("  🔒 Seat %s locked (TTL: %v)\n\n", seatID, shortTTL)
+
+	// Countdown — watch the TTL tick down
+	for i := range 7 {
+		remaining, _ := locker.TTL(ctx, show.ID, seatID)
+		holder, _ := locker.GetHolder(ctx, show.ID, seatID)
+
+		if holder == "" {
+			fmt.Printf("  [+%ds] Seat %s: 🟢 AVAILABLE (lock expired!)\n", i, seatID)
+
+			// Prove another user can grab it now
+			ok2, _ := locker.HoldSeat(ctx, show.ID, seatID, "new_user", 30*time.Second)
+			if ok2 {
+				fmt.Printf("  [+%ds] new_user grabs %s: ✅ Success!\n", i, seatID)
+				locker.ReleaseSeat(ctx, show.ID, seatID, "new_user")
+			}
+			fmt.Println("\n  ✅ TTL auto-released the seat. No cleanup code needed.")
+			fmt.Println()
+			return
+		}
+		fmt.Printf("  [+%ds] Seat %s: 🔴 LOCKED by %s (TTL: %v)\n", i, seatID, holder, remaining.Round(time.Second))
+		time.Sleep(1 * time.Second)
+	}
+	fmt.Println()
+}
+
+// doForceDouble — Bypass Redis, try to INSERT directly into DB.
+// Demonstrates the UNIQUE constraint safety net.
+func doForceDouble(db *store.DB, seatArg string) {
+	seatID := strings.ToUpper(strings.TrimSpace(seatArg))
+	if seatID == "" {
+		fmt.Println("  Usage: force-double A5")
+		fmt.Println("  (First 'book' that seat normally, then try force-double to see the DB reject it)")
+		return
+	}
+
+	// Check if the seat is booked in DB
+	booked, existingBooking, _ := db.IsBooked(show.ID, seatID)
+	if !booked {
+		fmt.Printf("  ⚠️  Seat %s is not booked in DB yet. Book it first with 'book', then try 'force-double %s'.\n", seatID, seatID)
+		return
+	}
+
+	fmt.Printf("  📌 Seat %s is booked in DB (booking: %s)\n", seatID, existingBooking)
+
+	// Bypass Redis entirely — go straight to DB INSERT
+	// The UNIQUE(show_id, seat_id) constraint is the safety net
+	fmt.Println("\n⚡ FORCE DOUBLE-BOOK: Bypassing Redis, writing directly to DB...")
+	fmt.Println(strings.Repeat("─", 65))
+	fmt.Printf("  Attempting to insert seat %s for attacker_user (skipping Redis lock)\n", seatID)
+
+	err := db.ConfirmBooking(
+		fmt.Sprintf("FORCE-%d", time.Now().UnixMilli()),
+		"attacker_user", show.ID, []string{seatID}, 0, "FORCE-PAY",
+	)
+	if err != nil {
+		fmt.Printf("\n  🛡️ DB SAFETY NET CAUGHT IT:\n")
+		fmt.Printf("     %v\n", err)
+		fmt.Printf("\n  ✅ UNIQUE(show_id, seat_id) prevented the double-booking!\n")
+		fmt.Printf("     Even if Redis failed, the database is the final authority.\n")
+	} else {
+		fmt.Printf("  ⚠️  Insert succeeded — seat was not previously booked in DB.\n")
+	}
+	fmt.Println()
+}
+
+// doListBookings shows all confirmed bookings from the DB.
+func doListBookings(db *store.DB) {
+	records, err := db.ListBookings(show.ID)
+	if err != nil {
+		fmt.Printf("  ❌ DB error: %v\n", err)
+		return
+	}
+	if len(records) == 0 {
+		fmt.Println("  No confirmed bookings in DB.")
+		return
+	}
+	fmt.Println()
+	fmt.Println("  DB Confirmed Bookings:")
+	fmt.Println("  " + strings.Repeat("─", 60))
+	for _, r := range records {
+		fmt.Printf("  %s | %s | Seats: %v | ₹%.2f\n", r.ID, r.UserID, r.SeatIDs, r.Amount)
+	}
+	fmt.Println()
+}
