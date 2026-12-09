@@ -163,3 +163,139 @@ No cross-shard queries. No distributed joins. Each shard is independent.
 | Elasticsearch | City | Search is always "movies in [city]" |
 
 ---
+
+## Design Patterns Used
+
+| Pattern | Where (file) | What it does |
+|---------|-------------|-------------|
+| **Strategy** | `internal/payment/payment.go` — `Gateway` interface | Swap Stripe for MockGateway without changing saga code. DIP: saga depends on interface, not concrete SDK. |
+| **Strategy** | `internal/booking/cancellation.go` — `CancellationPolicy` interface | Swap refund rules (timed, flex, none) without touching saga logic. |
+| **Saga** | `internal/booking/saga.go` — `Saga.Run()` | Multi-step workflow: lock → pay → confirm. Each step has a compensating action (release, refund, cancel). Can't use DB txn because payment is external. |
+| **Compensating Action** | `internal/booking/saga.go` — `releaseSeats()` | Undoes `lockSeats()` on failure. The "undo button" for each saga step. |
+| **All-or-Nothing** | `internal/booking/saga.go` — `lockSeats()` | If seat 3 of 3 fails, seats 1 and 2 are rolled back. No partial locks. |
+| **State Machine** | `internal/domain/models.go` — `BookingStatus` enum | PENDING → SEATS_LOCKED → PAYMENT → CONFIRMED/CANCELLED. Guard clauses enforce valid transitions. |
+| **Distributed Lock** | `internal/seatlock/seatlock.go` — `HoldSeat()` | Redis `SET NX` as a cross-server mutex. Unlike `sync.Mutex`, works across multiple server instances. |
+| **TTL / Lease** | `internal/seatlock/seatlock.go` — `HoldSeat()` with `EX` | Auto-expiry prevents indefinite locks from crashed/abandoned clients. |
+| **Atomic Script** | `internal/seatlock/seatlock.go` — `ReleaseSeat()` Lua | Check-and-delete in one atomic Redis operation. Prevents the user42/user77 bug. |
+| **Repository** | `internal/seatlock/seatlock.go`, `internal/store/store.go` | Wrap Redis/DB details behind clean methods. Callers don't write Redis commands or SQL. |
+| **Unit of Work** | `internal/store/store.go` — `ConfirmBooking()` | DB transaction: booking + all seats commit together or not at all. |
+| **Database Constraint** | `internal/store/store.go` — `UNIQUE(show_id, seat_id)` | Safety net: even if Redis fails, the DB prevents double-booking. Two-layer defense. |
+| **Factory Method** | `internal/domain/models.go` — `NewHall()`, `NewBooking()` | Encapsulate construction logic (seat layout generation, price calculation). |
+| **Value Object** | `internal/domain/models.go` — `Movie`, `Seat` | Immutable identity types. A seat is defined by its row + number + category. |
+| **Entity** | `internal/domain/models.go` — `Booking`, `Show` | Mutable objects with lifecycle and unique ID. Status changes over time. |
+| **Enum via iota** | `internal/domain/models.go` — `SeatCategory`, `BookingStatus` | Type-safe constants. Compiler catches invalid values (unlike string constants). |
+
+---
+
+## Key Redis Commands
+
+| Command | Purpose | Example |
+|---------|---------|---------|
+| `SET key value NX EX ttl` | Atomic lock with TTL | `SET seat:show1:A5 user42 NX EX 300` |
+| `GET key` | Check who holds a seat | `GET seat:show1:A5` → `"user42"` |
+| `TTL key` | Remaining lock time | `TTL seat:show1:A5` → `287` |
+| `EVAL script` | Lua atomic check-and-delete | Safe release — only holder can unlock |
+| `SCAN cursor MATCH pattern` | Iterate keys | Cleanup: `SCAN 0 MATCH seat:show1:*` |
+
+---
+
+## Trade-Offs
+
+| Decision | Chose | Over | Why |
+|----------|-------|------|-----|
+| Redis `SET NX` for locks | Speed + atomic | DB row locks | Sub-ms, TTL built-in, distributed |
+| Saga over 2PC | Availability | Strong consistency | Can't hold DB txn open during Stripe call |
+| City-based sharding | Natural partition | User-based | Queries are city-scoped, zero cross-shard joins |
+| 5-min lock TTL | User experience | Shorter TTL | Buffer for slow typers, OTP delays |
+| Eventual consistency for search | Performance | Strong | Stale listings are acceptable |
+| Two-layer defense (Redis + DB UNIQUE) | Correctness | Redis only | Redis handles common case, DB catches edge case |
+| Go over Python | Real parallelism | Simulated threading | Goroutines for concurrency demos, race detector catches bugs |
+
+---
+
+## Interview Tips
+
+1. **Open with:** "The interesting problem is seat booking concurrency, not search."
+2. **Say `SET NX EX` by name** — shows you know the tool, not just the concept.
+3. **Draw the saga state machine** before they ask — interviewers love concurrency diagrams.
+4. **Mention the TTL race condition proactively** — "what if payment completes as the lock expires?"
+5. **City = shard key** — natural "how do you scale?" answer.
+6. **Two layers of defense** (Redis + DB UNIQUE) — shows you think about edge cases.
+7. **Know the numbers:** ~42 bookings/sec at peak → bottleneck is correctness, not throughput.
+
+---
+
+## References
+
+- [Redis SET command (NX, EX flags)](https://redis.io/docs/latest/commands/set/) — the core primitive
+- [Distributed Locks with Redis — Martin Kleppmann](https://martin.kleppmann.com/2016/02/08/how-to-do-distributed-locking.html) — the classic Redlock debate
+- [go-redis client library](https://redis.uptrace.dev/guide/go-redis.html) — the Go Redis client we used
+- [Organizing Go Code (2014 talk)](https://go.dev/talks/2014/organizeio.slide#1) — package naming, project structure principles
+- [Standard Go Project Layout](https://github.com/golang-standards/project-layout) — modern cmd/ + internal/ convention
+- [BookMyShow LLD Reference](https://nishchalnishant.gitbook.io/system-design/06-lld/06-problems/02-frequent-problems/06-design-bookmyshow) — the reference we compared against
+- [GFG BookMyShow System Design](https://www.geeksforgeeks.org/design-bookmyshow-a-system-design-interview-question/) — comprehensive HLD reference
+
+---
+
+## Run Commands
+
+```bash
+# Setup (once)
+cd book-my-show
+go mod tidy
+
+# Start Redis
+docker compose up -d
+docker ps | grep book-my-show-redis   # verify running
+
+# Phase 1: Interactive seat locking
+go run ./cmd/seat-lock-demo/
+# Commands: hold A5, release A5, check A5, switch (user), flush, quit
+
+# Phase 2: Booking saga with pricing + cancellation
+go run ./cmd/booking-flow-demo/
+# Commands: book, book-fail, book-random, cancel BK-0001, concurrent, bookings, flush, quit
+
+# Run tests with race detector
+go test -race ./... -v
+
+# Stop Redis when done
+docker compose down
+```
+
+### Multi-terminal experiment (simulates real concurrent users)
+```bash
+# Terminal 1
+go run ./cmd/booking-flow-demo/
+# → book as user_alice, seats: A5,A6
+
+# Terminal 2
+go run ./cmd/booking-flow-demo/
+# → book as user_bob, seats: A5,A7
+# → A5 fails (held by alice), A7 not locked (all-or-nothing rollback)
+```
+
+---
+
+## Project Structure
+
+```
+book-my-show/
+├── cmd/                                ← binaries (thin entry points)
+│   ├── seat-lock-demo/main.go          ← interactive seat locking
+│   └── booking-flow-demo/main.go       ← booking saga + pricing + cancellation
+├── internal/                            ← compiler-enforced private
+│   ├── domain/models.go                ← Movie, Hall, Seat, Show, Booking, SeatCategory
+│   ├── seatlock/seatlock.go            ← Redis SET NX, Lua release, seat map
+│   ├── seatlock/seatlock_test.go       ← race condition, TTL, safe release tests
+│   ├── booking/saga.go                 ← Saga orchestrator (lock → pay → confirm/rollback)
+│   ├── booking/cancellation.go         ← TimedRefundPolicy (100%/50%/0%)
+│   └── payment/payment.go             ← Gateway interface + MockGateway
+├── docker-compose.yml                  ← Redis 7 (volatile-ttl eviction)
+├── go.mod / go.sum
+├── PLAN.md                             ← phased learning roadmap
+├── README.md                           ← full system design document
+├── WALKTHROUGH.md                      ← step-by-step run guide
+├── LEARNING-LOG.md                     ← this file (Q&A + references)
+└── REFERENCE-PROJECT-STRUCTURE.md      ← Go/Python structure reference
+```
