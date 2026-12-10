@@ -1,0 +1,6 @@
+[project]
+name = "chess"
+version = "0.1.0"
+description = "Chess LLD — object-oriented design demo"
+requires-python = ">=3.13"
+dependencies = []
