@@ -1,0 +1,17 @@
+[project]
+name = "elevator-system"
+version = "0.1.0"
+description = "Add your description here"
+readme = "README.md"
+authors = [
+    { name = "Virat-Srivastava", email = "Virat.Srivastava@philips.com" }
+]
+requires-python = ">=3.12"
+dependencies = []
+
+[project.scripts]
+elevator-system = "elevator_system:main"
+
+[build-system]
+requires = ["uv_build>=0.13.9,<0.14.0"]
+build-backend = "uv_build"
