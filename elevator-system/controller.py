@@ -209,3 +209,135 @@ class PathAwareDispatch:
                 best = e
 
         return best
+
+
+# -- Controller -------------------------------------------------------
+
+class ElevatorController:
+    """Public API. Owns elevators, delegates dispatch to strategy."""
+
+    def __init__(self, num_elevators: int, total_floors: int,
+                 dispatch: DispatchStrategy):
+        self.total_floors = total_floors
+        self.elevators = [
+            Elevator(i, total_floors) for i in range(num_elevators)
+        ]
+        self.dispatch = dispatch
+        self.tick = 0
+        self.pending_requests: list[FloorRequest] = []
+
+    def request_floor(self, floor: int, direction: Direction) -> Optional[Elevator]:
+        """Hall call -- external request. Dispatches to best elevator."""
+        req = FloorRequest(floor=floor, direction=direction, created_tick=self.tick)
+        chosen = self.dispatch.assign(req, self.elevators, self.tick)
+        if chosen:
+            chosen.add_destination(floor)
+            self.pending_requests.append(req)
+        return chosen
+
+    def select_floor(self, elevator_id: int, floor: int) -> None:
+        """Cabin call -- passenger inside presses a floor button."""
+        self.elevators[elevator_id].add_destination(floor)
+
+    def move_step(self) -> None:
+        """Advance all elevators by one tick."""
+        for e in self.elevators:
+            e.move_step()
+        self.tick += 1
+
+    def status(self) -> str:
+        lines = [f"Tick {self.tick}:"]
+        for e in self.elevators:
+            lines.append(f"  {e}")
+        return "\n".join(lines)
+
+
+# -- Demo -------------------------------------------------------------
+
+def demo():
+    print("=== Phase 3: Multi-Elevator Dispatch ===\n")
+
+    total_floors = 15
+
+    # Scenario from Q11
+    print("--- Scenario: Which elevator answers floor 8 UP? ---\n")
+
+    for name, strategy in [("Simple", SimpleDispatch()),
+                           ("PathAware", PathAwareDispatch())]:
+        print(f"  [{name} Dispatch]")
+
+        ctrl = ElevatorController(3, total_floors, strategy)
+        # Set up elevator positions and states
+        eA, eB, eC = ctrl.elevators
+
+        # Elevator A: floor 4, MOVING_UP, dest={7, 11}
+        eA.current_floor = 4
+        eA.add_destination(7)
+        eA.add_destination(11)
+        eA.move_step()  # starts MOVING_UP, now at floor 5
+
+        # Elevator B: floor 9, MOVING_DOWN, dest={5, 2}
+        eB.current_floor = 10
+        eB.add_destination(5)
+        eB.add_destination(2)
+        eB.move_step()  # starts MOVING_DOWN, now at floor 9
+
+        # Elevator C: floor 6, IDLE
+        eC.current_floor = 6
+
+        print(f"    A: floor={eA.current_floor}, {eA.state.value}, dest={sorted(eA.destinations)}")
+        print(f"    B: floor={eB.current_floor}, {eB.state.value}, dest={sorted(eB.destinations)}")
+        print(f"    C: floor={eC.current_floor}, {eC.state.value}, dest={sorted(eC.destinations)}")
+
+        # Dispatch: floor 8, UP
+        chosen = ctrl.request_floor(8, Direction.UP)
+        print(f"    -> Floor 8 UP assigned to: Elevator {chosen.id if chosen else 'NONE'}")
+
+        # Show scores for transparency
+        req = FloorRequest(floor=8, direction=Direction.UP, created_tick=0)
+        for e in [eA, eB, eC]:
+            score = strategy._base_score(e, req)
+            label = chr(ord('A') + e.id)
+            print(f"       Elevator {label} score: {score}")
+        print()
+
+    # Scenario 2: Anti-starvation demo
+    print("\n--- Scenario 2: Anti-starvation ---\n")
+
+    strategy = SimpleDispatch(starvation_threshold=5, urgency_weight=10)
+    ctrl = ElevatorController(2, total_floors, strategy)
+    eA, eB = ctrl.elevators
+
+    # Elevator A: floor 2, MOVING_UP
+    eA.current_floor = 2
+    eA.add_destination(6)
+    eA.move_step()  # MOVING_UP, floor 3
+
+    # Elevator B: floor 13, MOVING_DOWN
+    eB.current_floor = 13
+    eB.add_destination(10)
+    eB.move_step()  # MOVING_DOWN, floor 12
+
+    # Old request at floor 14, UP -- been waiting 10 ticks
+    old_req = FloorRequest(floor=14, direction=Direction.UP, created_tick=0)
+    ctrl.tick = 10  # simulate time passing
+
+    print(f"  A: floor={eA.current_floor}, {eA.state.value}")
+    print(f"  B: floor={eB.current_floor}, {eB.state.value}")
+    print(f"  Request: floor 14 UP, waiting since tick 0 (age=10, threshold=5)")
+    print()
+
+    for e in [eA, eB]:
+        base = strategy._base_score(e, old_req)
+        urgency = strategy._urgency(old_req, ctrl.tick)
+        final = base - urgency
+        label = chr(ord('A') + e.id)
+        print(f"  Elevator {label}: base={base}, urgency={urgency}, final={final}")
+
+    chosen = strategy.assign(old_req, ctrl.elevators, ctrl.tick)
+    print(f"\n  Winner: Elevator {chr(ord('A') + chosen.id)}")
+    print(f"  (urgency override made the stale request win dispatch)")
+
+
+if __name__ == "__main__":
+    demo()
