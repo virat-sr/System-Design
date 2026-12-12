@@ -198,3 +198,137 @@ class FallbackChain:
         # All channels failed -> DLQ candidate
         print(f"    [DLQ] All channels exhausted -- notification goes to Dead Letter Queue")
         return False, attempts_log
+
+
+# -- Demo -------------------------------------------------------------
+
+def demo():
+    print("=== Phase 3: Reliability ===\n")
+
+    # --- Test 1: Retry with exponential backoff ---
+    print("=" * 55)
+    print("TEST 1: Retry with exponential backoff")
+    print("=" * 55)
+    print()
+
+    policy = RetryPolicy(max_retries=3, base_backoff_s=0.05, jitter=False)
+    print("  Backoff delays (base=0.05s):")
+    for i in range(4):
+        print(f"    Attempt {i}: delay = {policy.get_delay(i):.2f}s")
+
+    # Email that fails twice then succeeds
+    print("\n  Sending to flaky email provider (50% failure rate):")
+    random.seed(42)  # reproducible
+    channel = EmailChannel(failure_rate=0.5)
+    result = policy.attempt_send(channel, "alice@example.com", "Hello")
+    print(f"  Final: success={result.success}")
+
+    # --- Test 2: Fallback chain ---
+    print()
+    print("=" * 55)
+    print("TEST 2: Fallback chain (Email -> Push -> SMS)")
+    print("=" * 55)
+    print()
+
+    registry = ChannelRegistry()
+    registry.register(EmailChannel(mode="down"))  # Email is DOWN
+    registry.register(PushChannel())               # Push works
+    registry.register(SMSChannel())                # SMS works
+
+    policy = RetryPolicy(max_retries=2, base_backoff_s=0.01, jitter=False)
+    chain = FallbackChain(registry, policy)
+
+    channels = [ChannelType.EMAIL, ChannelType.PUSH, ChannelType.SMS]
+    endpoints = {
+        ChannelType.EMAIL: "alice@example.com",
+        ChannelType.PUSH: "fcm_token_abc",
+        ChannelType.SMS: "+1234567890",
+    }
+
+    print("  Email is DOWN. Fallback chain:")
+    success, log = chain.deliver(channels, endpoints, "Order #123 confirmed")
+    print(f"\n  Result: {'DELIVERED' if success else 'FAILED'}")
+    print(f"  Delivered via: {log[-1].channel.value if success else 'NONE'}")
+
+    # --- Test 3: All channels down -> DLQ ---
+    print()
+    print("=" * 55)
+    print("TEST 3: All channels down -> DLQ")
+    print("=" * 55)
+    print()
+
+    all_down = ChannelRegistry()
+    all_down.register(EmailChannel(mode="down"))
+    all_down.register(PushChannel(mode="down"))
+    all_down.register(SMSChannel(mode="down"))
+
+    chain_down = FallbackChain(all_down, policy)
+    success, log = chain_down.deliver(channels, endpoints, "Payment failed!")
+    print(f"\n  Result: {'DELIVERED' if success else 'ALL FAILED -> DLQ'}")
+
+    # --- Test 4: Circuit breaker ---
+    print()
+    print("=" * 55)
+    print("TEST 4: Circuit breaker")
+    print("=" * 55)
+    print()
+
+    breaker = CircuitBreaker(failure_threshold=3, recovery_timeout_s=0.5)
+    email_down = EmailChannel(mode="down")
+
+    print("  Sending 5 requests to downed email provider:")
+    for i in range(5):
+        if breaker.allow_request():
+            result = email_down.send("alice@example.com", "test")
+            if result.retryable:
+                breaker.record_failure()
+            print(f"    Request {i+1}: sent, failed. "
+                  f"Circuit={breaker.state.value}, failures={breaker.failure_count}")
+        else:
+            print(f"    Request {i+1}: BLOCKED by circuit breaker. "
+                  f"Circuit={breaker.state.value}")
+
+    print(f"\n  Circuit is OPEN. Waiting {breaker.recovery_timeout_s}s for recovery...")
+    time.sleep(breaker.recovery_timeout_s + 0.1)
+
+    # Provider recovers
+    email_ok = EmailChannel(mode="normal")
+    if breaker.allow_request():
+        result = email_ok.send("alice@example.com", "test")
+        if result.success:
+            breaker.record_success()
+        print(f"    Probe request: success={result.success}. "
+              f"Circuit={breaker.state.value}")
+
+    # --- Test 5: Fatal vs retryable in fallback ---
+    print()
+    print("=" * 55)
+    print("TEST 5: Fatal error skips retries, falls back immediately")
+    print("=" * 55)
+    print()
+
+    registry2 = ChannelRegistry()
+    registry2.register(EmailChannel())
+    registry2.register(PushChannel())
+    registry2.register(SMSChannel())
+
+    chain2 = FallbackChain(registry2, RetryPolicy(max_retries=3, base_backoff_s=0.01))
+
+    # User has stale push token and no phone
+    print("  User: stale push token, no phone, valid email")
+    endpoints2 = {
+        ChannelType.EMAIL: "alice@example.com",
+        ChannelType.PUSH: "expired_token",  # stale -- fatal
+        ChannelType.SMS: None,              # no phone
+    }
+    channels2 = [ChannelType.PUSH, ChannelType.SMS, ChannelType.EMAIL]
+
+    success, log = chain2.deliver(channels2, endpoints2, "Your 2FA code: 847291")
+    print(f"\n  Result: {'DELIVERED' if success else 'FAILED'}")
+    if success:
+        print(f"  Push failed (stale token), SMS skipped (no phone), "
+              f"fell back to EMAIL")
+
+
+if __name__ == "__main__":
+    demo()
