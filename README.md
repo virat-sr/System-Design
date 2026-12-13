@@ -11,7 +11,9 @@ Learning system design by building. Each topic gets runnable code, not just theo
 | [elevator-system](elevator-system/) | Dispatch strategies, concurrency, race detector | Python + Go | None |
 | [book-my-show](book-my-show/) | Seat locking (Redis SET NX), booking saga | Go | Redis (Docker) |
 | [chess](chess/) | OOP patterns: polymorphism, template method | Python | None |
-| [notification-system](notification-system/) | Channels, retry, circuit breaker, rate limiting | Python | None (planned) |
+| [notification-system](notification-system/) | Channels, retry, circuit breaker, rate limiting | Python + Go | None; Redis + Kafka (Docker) for `production.py` |
+| [Rate Limiter](Rate%20Limiter/) | Token bucket and strategy interface (in progress) | Python | None |
+| [Distributed Key Value](Distributed%20Key%20Value/) | Dynamo-style store: phase plan and learning log (started) | Docs only | None |
 | [go-learning](go-learning/) | Go basics: variables, goroutines, closures | Go | None |
 
 ## Quick Start
@@ -66,7 +68,10 @@ cd chess && python test_chess.py
 cd unique-id-generator && python test_snowflake.py
 
 # URL Shortener
-cd url-shortener && python test_shortener.py
+cd url-shortener && uv run python test_shortener.py
+
+# Rate Limiter: token bucket
+cd "Rate Limiter/python" && uv run pytest
 
 # Book My Show — seat lock races + TTL + safe release (needs Redis)
 cd book-my-show && go test -race ./... -v
@@ -98,6 +103,9 @@ SD/
 ├── elevator-system/          ← Multi-elevator dispatch
 ├── book-my-show/             ← Ticket booking (Go)
 ├── chess/                    ← Chess LLD
-├── notification-system/      ← Notification infra (planned)
+├── notification-system/      ← Notification infra
+├── Rate Limiter/             ← Rate limiter (in progress)
+├── Distributed Key Value/    ← Key-value store plan (started)
+├── learning-log/             ← Notes on standalone topics
 └── go-learning/              ← Go language basics
 ```

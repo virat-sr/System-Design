@@ -1,10 +1,10 @@
 # Notification System (HLD + LLD)
 
-**Status: Planned, not yet built.** See `PLAN.md` for the 7-phase roadmap.
+**Status: Done.** See `PLAN.md` for the 7 phases and `WALKTHROUGH.md` for a guided run.
 
 Covers: strategy pattern for channels, retry + circuit breaker, dedup, rate limiting, priority queues, quiet hours, dead letter queues.
 
-## Planned Run Commands
+## Run Commands
 
 ```bash
 cd notification-system
@@ -16,7 +16,11 @@ uv run python reliability.py         # Retry + circuit breaker + fallback
 uv run python dedup_rate_template.py  # Dedup, rate limit, templates
 uv run python priority.py            # Priority queues + quiet hours
 uv run python failures.py            # DLQ, provider outage, stale tokens
-uv run python main.py                # Full pipeline interactive demo
+uv run python service.py             # Full pipeline (simulated)
+
+# With real Redis + Kafka:
+docker compose up -d
+uv run python production.py
 ```
 
 ## Key Design Decisions
