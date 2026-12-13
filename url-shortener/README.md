@@ -56,7 +56,7 @@ python 03_caching.py        # Write-through vs lazy (THE demo)
 python 04_sharding.py       # Hash-mod vs consistent hashing
 python 05_cdn_sim.py        # CDN edge cache simulation
 python 06_full_stack.py     # All layers + load test
-python test_shortener.py    # Tests
+uv run python test_shortener.py    # Tests
 ```
 
 ## Open Source CDN Tools (Optional Self-Study)

@@ -1,10 +1,33 @@
 """
 URL Shortener — Self-Check Tests
 
-Runs with: python test_shortener.py  (no framework needed)
+Runs with: uv run python test_shortener.py  (no test framework needed)
 """
+import os
+import tempfile
+from importlib import import_module
+
 from base62 import encode, decode, BASE
 from snowflake_gen import SnowflakeGenerator
+
+
+def load_shortener():
+    """Import 02_shortener with a throwaway database.
+
+    It opens urls.db in the current directory on import, so import it
+    from a temp directory, then swap in a fresh in-memory database.
+    """
+    cwd = os.getcwd()
+    with tempfile.TemporaryDirectory() as tmp:
+        os.chdir(tmp)
+        try:
+            mod = import_module("02_shortener")
+            mod.db.close()
+        finally:
+            os.chdir(cwd)
+    mod.db = mod.sqlite3.connect(":memory:")
+    mod.init_db(mod.db)
+    return mod
 
 
 def test_base62_roundtrip():
@@ -36,21 +59,25 @@ def test_base62_negative_rejects():
 
 def test_shortener_create_resolve():
     """Create a URL, resolve it, get the same URL back."""
-    from importlib import import_module
-    mod = import_module("02_shortener")
-    s = mod.URLShortener()
-    code = s.create("https://example.com/test")
-    assert s.resolve(code) == "https://example.com/test"
-    assert s.resolve("ZZZZZZZ") is None
+    mod = load_shortener()
+    code = mod.shorten(mod.ShortenRequest(url="https://example.com/test")).short_code
+    response = mod.resolve(code)
+    assert response.status_code == 302
+    assert response.headers["location"] == "https://example.com/test"
+    try:
+        mod.resolve("ZZZZZZZ")
+    except mod.HTTPException as e:
+        assert e.status_code == 404
+    else:
+        assert False, "Unknown code should return 404"
 
 
 def test_no_deduplication():
     """Same long URL should produce different short codes."""
-    from importlib import import_module
-    mod = import_module("02_shortener")
-    s = mod.URLShortener()
-    c1 = s.create("https://example.com/same")
-    c2 = s.create("https://example.com/same")
+    mod = load_shortener()
+    req = mod.ShortenRequest(url="https://example.com/same")
+    c1 = mod.shorten(req).short_code
+    c2 = mod.shorten(req).short_code
     assert c1 != c2, "Should generate different codes for same URL"
 
 
