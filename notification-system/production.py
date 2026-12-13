@@ -238,3 +238,267 @@ def create_topics(broker: str = KAFKA_BROKER):
                 print(f"  [KAFKA] Topic exists: {topic}")
             else:
                 print(f"  [KAFKA] Topic {topic}: {e}")
+
+
+# -- Full Demo --------------------------------------------------------
+
+def run_full_demo():
+    print("=== Production Simulation: Real Kafka + Real Redis ===\n")
+
+    # Connect
+    print("--- Connecting ---\n")
+    r = redis.from_url(REDIS_URL, decode_responses=True)
+    r.ping()
+    print("  [REDIS] Connected")
+
+    create_topics()
+    producer = NotificationProducer()
+    print("  [KAFKA] Producer ready")
+    print()
+
+    # Clean slate
+    r.flushdb()
+    print("  [REDIS] Flushed test database\n")
+
+    # Setup services
+    dedup = RedisDedup(r, ttl=60)
+    rate_limiter = RedisSlidingWindowRateLimiter(r, max_requests=5, window_seconds=10)
+    scheduler = RedisQuietHoursScheduler(r)
+
+    # ============================================================
+    # Test 1: Redis SETNX Dedup
+    # ============================================================
+    print("=" * 55)
+    print("TEST 1: Redis SETNX Deduplication")
+    print("=" * 55)
+    print()
+
+    key = "orders:confirmed:ORD-101"
+    dup1 = dedup.is_duplicate(key)
+    print(f"  First send  '{key}': duplicate={dup1}")
+
+    dup2 = dedup.is_duplicate(key)
+    print(f"  Retry send  '{key}': duplicate={dup2}")
+
+    dup3 = dedup.is_duplicate("orders:confirmed:ORD-102")
+    print(f"  New order   'ORD-102':          duplicate={dup3}")
+
+    # Verify in Redis
+    ttl = r.ttl(key)
+    print(f"\n  Redis TTL on key: {ttl}s (auto-expires, no cleanup needed)")
+
+    # ============================================================
+    # Test 2: Redis Sliding Window Rate Limit
+    # ============================================================
+    print()
+    print("=" * 55)
+    print("TEST 2: Redis ZSET Sliding Window Rate Limit")
+    print("=" * 55)
+    print()
+
+    print("  Config: max 5 per 10-second window\n")
+    for i in range(7):
+        allowed = rate_limiter.allow("user_42")
+        zset_size = r.zcard("ratelimit:user_42")
+        print(f"  #{i+1}: {'ALLOWED' if allowed else 'BLOCKED'} "
+              f"(ZSET size: {zset_size})")
+
+    # Critical bypasses
+    allowed = rate_limiter.allow("user_42", "CRITICAL")
+    print(f"  CRITICAL: {'ALLOWED' if allowed else 'BLOCKED'} (always passes)")
+
+    # ============================================================
+    # Test 3: Redis ZSET Quiet Hours Scheduler
+    # ============================================================
+    print()
+    print("=" * 55)
+    print("TEST 3: Redis ZSET Quiet Hours Deferral")
+    print("=" * 55)
+    print()
+
+    now = time.time()
+
+    # Defer 2 notifications: one due in 2s, one due in 5s
+    notif1 = json.dumps({"template": "order_confirm", "user": "u42"})
+    notif2 = json.dumps({"template": "promo", "user": "u99"})
+
+    scheduler.defer(notif1, now + 2)   # due in 2 seconds
+    scheduler.defer(notif2, now + 5)   # due in 5 seconds
+
+    print(f"  Deferred 2 notifications:")
+    print(f"    order_confirm: due in 2s")
+    print(f"    promo: due in 5s")
+    print(f"  Pending: {scheduler.pending_count()}")
+
+    # Check now -- nothing due yet
+    due = scheduler.get_due()
+    print(f"\n  Check now: {len(due)} due")
+
+    # Wait 2.5s -- first should be due
+    print(f"  Waiting 2.5s...")
+    time.sleep(2.5)
+    due = scheduler.get_due()
+    print(f"  Check after 2.5s: {len(due)} due")
+    for item in due:
+        print(f"    -> {item}")
+
+    # Wait 3 more seconds -- second should be due
+    print(f"  Waiting 3s more...")
+    time.sleep(3)
+    due = scheduler.get_due()
+    print(f"  Check after 5.5s: {len(due)} due")
+    for item in due:
+        print(f"    -> {item}")
+
+    print(f"  Pending after all delivered: {scheduler.pending_count()}")
+
+    # ============================================================
+    # Test 4: Kafka Priority Topics
+    # ============================================================
+    print()
+    print("=" * 55)
+    print("TEST 4: Kafka Priority Topics + Consumer")
+    print("=" * 55)
+    print()
+
+    # Produce notifications to different topics
+    notifications = [
+        {"notification_id": "n1", "template_id": "promo", "user_id": "u1",
+         "priority": "MARKETING", "channel": "EMAIL"},
+        {"notification_id": "n2", "template_id": "order_confirm", "user_id": "u2",
+         "priority": "TRANSACTIONAL", "channel": "EMAIL"},
+        {"notification_id": "n3", "template_id": "2fa_code", "user_id": "u3",
+         "priority": "CRITICAL", "channel": "SMS"},
+        {"notification_id": "n4", "template_id": "promo2", "user_id": "u4",
+         "priority": "MARKETING", "channel": "PUSH"},
+        {"notification_id": "n5", "template_id": "password_reset", "user_id": "u5",
+         "priority": "CRITICAL", "channel": "EMAIL"},
+    ]
+
+    print("  Producing 5 notifications to Kafka:\n")
+    for notif in notifications:
+        print(f"  -> {notif['priority']:>15}: {notif['template_id']}")
+        producer.send(notif)
+    print()
+
+    # Consume from HIGH topic first (critical)
+    print("  Consuming from HIGH topic (critical first):\n")
+    consumer_high = NotificationConsumer(TOPIC_HIGH, "worker-high")
+    for _ in range(3):
+        msg = consumer_high.consume_one(timeout=3)
+        if not msg:
+            break
+    consumer_high.close()
+
+    # Then consume from NORMAL
+    print("\n  Consuming from NORMAL topic:\n")
+    consumer_normal = NotificationConsumer(TOPIC_NORMAL, "worker-normal")
+    for _ in range(3):
+        msg = consumer_normal.consume_one(timeout=3)
+        if not msg:
+            break
+    consumer_normal.close()
+
+    # Then MARKETING
+    print("\n  Consuming from MARKETING topic:\n")
+    consumer_mkt = NotificationConsumer(TOPIC_MARKETING, "worker-marketing")
+    for _ in range(3):
+        msg = consumer_mkt.consume_one(timeout=3)
+        if not msg:
+            break
+    consumer_mkt.close()
+
+    # ============================================================
+    # Test 5: Full Pipeline
+    # ============================================================
+    print()
+    print("=" * 55)
+    print("TEST 5: Full Pipeline (Dedup -> Rate Limit -> Kafka -> Consume)")
+    print("=" * 55)
+    print()
+
+    r.flushdb()  # clean slate
+
+    def full_pipeline(notif: dict) -> str:
+        nid = notif["notification_id"]
+        priority = notif.get("priority", "TRANSACTIONAL")
+        print(f"\n  [{nid}] {priority}: {notif['template_id']}")
+
+        # Step 1: Dedup
+        dedup_key = f"{notif.get('source', 'api')}:{notif['template_id']}:{nid}"
+        if dedup.is_duplicate(dedup_key):
+            print(f"    DEDUP: duplicate -- skipped")
+            return "DUPLICATE"
+
+        # Step 2: Rate limit
+        if not rate_limiter.allow(notif["user_id"], priority):
+            print(f"    RATE LIMITED")
+            return "RATE_LIMITED"
+
+        # Step 3: Publish to Kafka
+        print(f"    Publishing to Kafka topic...")
+        producer.send(notif)
+        return "QUEUED"
+
+    # Send some notifications through the full pipeline
+    pipeline_notifs = [
+        {"notification_id": "p1", "template_id": "order_confirm",
+         "user_id": "alice", "priority": "TRANSACTIONAL", "source": "orders"},
+        {"notification_id": "p1", "template_id": "order_confirm",
+         "user_id": "alice", "priority": "TRANSACTIONAL", "source": "orders"},  # duplicate!
+        {"notification_id": "p2", "template_id": "2fa",
+         "user_id": "alice", "priority": "CRITICAL", "source": "auth"},
+        {"notification_id": "p3", "template_id": "promo",
+         "user_id": "alice", "priority": "MARKETING", "source": "marketing"},
+    ]
+
+    for notif in pipeline_notifs:
+        result = full_pipeline(notif)
+
+    print("\n\n  Pipeline complete.")
+    print("  Duplicate was caught by Redis SETNX.")
+    print("  Critical bypassed rate limit.")
+    print("  Each priority went to its own Kafka topic.")
+
+    r.close()
+
+
+def run_producer_only():
+    """Just produce test notifications."""
+    producer = NotificationProducer()
+    create_topics()
+
+    for i in range(10):
+        priority = ["CRITICAL", "TRANSACTIONAL", "MARKETING"][i % 3]
+        notif = {
+            "notification_id": f"test-{i}",
+            "template_id": f"template_{i}",
+            "user_id": f"user_{i}",
+            "priority": priority,
+        }
+        print(f"  Producing: {priority} - {notif['template_id']}")
+        producer.send(notif)
+
+
+def run_consumer_only():
+    """Consume from all three topics."""
+    for topic, label in [(TOPIC_HIGH, "HIGH"), (TOPIC_NORMAL, "NORMAL"),
+                         (TOPIC_MARKETING, "MARKETING")]:
+        print(f"\n--- {label} topic ---\n")
+        consumer = NotificationConsumer(topic, f"worker-{label.lower()}")
+        for _ in range(10):
+            msg = consumer.consume_one(timeout=2)
+            if not msg:
+                break
+        consumer.close()
+
+
+if __name__ == "__main__":
+    mode = sys.argv[1] if len(sys.argv) > 1 else "full"
+
+    if mode == "producer":
+        run_producer_only()
+    elif mode == "consumer":
+        run_consumer_only()
+    else:
+        run_full_demo()
