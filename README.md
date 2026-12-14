@@ -1,4 +1,4 @@
-# System Design — Learning Repo
+# System Design
 
 Learning system design by building. Each topic gets runnable code, not just theory.
 
